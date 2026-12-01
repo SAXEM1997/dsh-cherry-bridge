@@ -10286,7 +10286,7 @@ export function parseMessageResume(value: unknown): MessageResume | undefined {
     return { kind: 'anchor', messageId }
   }
   if (token.startsWith(LIST_RESUME_PREFIX)) {
-    // Issue #72, the other direction: a token the four list tools minted. The
+    // Issue #72, the other direction: a token another list tool minted. The
     // two faces are told apart by PREFIX, never by scanning a position for our
     // own marker — `cursor:list:20` above is still a message cursor. (The branch
     // above is the one exception, and it is not about the peer's format: it

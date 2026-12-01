@@ -2690,9 +2690,9 @@ describe('issue #65: list walks are resumable', () => {
     expect(page.nextCursor).toBeUndefined()
   })
 
-  it('⑰g the four list tools declare the `cursor` input and no result carries a raw `nextCursor`', async () => {
+  it('⑰g the list tools declare the `cursor` input and no result carries a raw `nextCursor`', async () => {
     const rig = await makeRig({ agent: { agents: agentsFixture(3) as never, sessions: sessionsFixture(3) as never } })
-    for (const tool of ['cherry_agents', 'cherry_sessions', 'cherry_workspaces', 'cherry_interactions']) {
+    for (const tool of ['cherry_agents', 'cherry_sessions', 'cherry_workspaces', 'cherry_models', 'cherry_interactions']) {
       const parameters = rig.tool(tool).parameters as { properties?: Record<string, unknown> }
       expect(Object.keys(parameters.properties ?? {})).toContain('cursor')
     }

@@ -504,7 +504,7 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   refused remainder yields no token at all — `truncated` already says the
   walk was cut, and the remedy then follows the REASON rather than the absence:
   a `'limit'` stop answers to a wider `limit` only where the caller owns that
-  ceiling (`cherry_read` and the four list tools — a WAIT answer's `'limit'` is
+  ceiling (`cherry_read` and the five list tools — a WAIT answer's `'limit'` is
   its own fixed message allowance, so `cherry_read` is the way further), an
   `'aggregate-bytes'` stop is that answer's own output budget (more round trips,
   same budget), a `'safety-bound'` stop is an internal circuit breaker a caller
