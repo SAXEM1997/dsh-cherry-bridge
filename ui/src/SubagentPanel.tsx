@@ -468,6 +468,30 @@ function targetProblemText(t: T, problem: TargetProblem): string {
 }
 
 /**
+ * A MODELS-call failure as a sentence: by CODE, and in this picker's own words.
+ *
+ * It does not reuse {@link targetProblemText}: that sentence ends "you can still
+ * type them by hand", which is true of the targets (free-text fields) and false
+ * here — the model control is a SELECT. Sharing it made the one arm an operator
+ * is most likely to meet (a stored `agentId` that no longer exists answers
+ * `peer-refused`) read as advice they cannot take.
+ */
+const MODEL_PROBLEM_KEYS: Record<string, string> = {
+  'device-unavailable': 'subagent.model.problem.deviceUnavailable',
+  'not-found': 'subagent.model.problem.notFound',
+  // The word the engine uses for a desktop that has no such agent — the arm an
+  // operator meets after renaming or deleting one, so its remedy names the cause.
+  'peer-refused': 'subagent.model.problem.peerRefused',
+}
+
+function modelProblemText(t: T, problem: TargetProblem): string {
+  const key = MODEL_PROBLEM_KEYS[problem.code]
+  return key === undefined
+    ? t('subagent.model.problem', { code: problem.code })
+    : t(key)
+}
+
+/**
  * A thrown call as a {@link SubagentTargetsProblem}.
  *
  * `GET /subagent/targets` answers its refusals IN BAND (`{problem}` at 200), so
@@ -743,14 +767,14 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
           setModelAnswer({ key: modelKey, state: 'unsupported', options: [], truncated: false })
           return
         }
-        setModelAnswer({ key: modelKey, state: 'problem', message: targetProblemText(t, answer.problem) })
+        setModelAnswer({ key: modelKey, state: 'problem', message: modelProblemText(t, answer.problem) })
       })
       .catch((error: unknown) => {
         if (cancelled) return
         // `thrownProblem`, like the two candidate walks above: an English
         // transport message or a SAVE-failure sentence would be the wrong story
         // on a Chinese page about a fetch that never returned.
-        setModelAnswer({ key: modelKey, state: 'problem', message: targetProblemText(t, thrownProblem(t, error)) })
+        setModelAnswer({ key: modelKey, state: 'problem', message: modelProblemText(t, thrownProblem(t, error)) })
       })
     return () => {
       cancelled = true

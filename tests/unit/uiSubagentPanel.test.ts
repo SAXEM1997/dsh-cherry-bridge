@@ -1208,7 +1208,11 @@ describe('⑭ #426 the picker’s two remaining faces', () => {
     const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
     await waitFor(() => expect(select.disabled).toBe(true))
     // The CODE decides the sentence; the server's prose does not reach the page.
-    expect(await screen.findByText(/取不到可选目标（archive-quarantined）/)).toBeDefined()
+    // And the sentence is the MODELS one: this picker has no hand-typing escape,
+    // so the targets wording ("可以继续手工填写") is a promise it cannot keep.
+    expect(await screen.findByText(/取不到可选模型（archive-quarantined）/)).toBeDefined()
+    expect(screen.queryByText(/可选目标/)).toBeNull()
+    expect(screen.queryByText(/手工填写/)).toBeNull()
     expect(screen.queryByText(/archive is unreadable/)).toBeNull()
   })
 
@@ -1220,6 +1224,33 @@ describe('⑭ #426 the picker’s two remaining faces', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存子智能体配置' }))
     await waitFor(() => expect(client.puts).toHaveLength(1))
     expect(client.puts[0]!.defaultModel).toEqual({ modelId: 'm-1', providerId: 'p-1' })
+  })
+})
+
+describe('⑯ #426 the picker answers in its OWN vocabulary', () => {
+  it('⑯a an in-band problem names the models, not the targets', async () => {
+    // `GET /subagent/models` answers refusals at 200 with `{problem}` — the same
+    // in-band shape `targets` uses, and the reason the panel used to reuse that
+    // sentence. Its remedy ("type them by hand") does not exist here: the model
+    // field is a SELECT with no free-text arm.
+    const client = stubClient(STORED_MODEL)
+    client.models = async () => ({ problem: { code: 'peer-refused', message: 'Agent not found' } })
+    renderPanel(client, DEVICES)
+    expect(await screen.findByText(/没有这个 agent/)).toBeDefined()
+    expect(screen.queryByText(/可选目标/)).toBeNull()
+    expect(screen.queryByText(/手工填写/)).toBeNull()
+    // The stored pair is untouched by a failed read.
+    expect(((await screen.findByLabelText('委派默认模型')) as HTMLSelectElement).value).toBe(
+      JSON.stringify(['p-1', 'm-1']),
+    )
+  })
+
+  it('⑯b a device that cannot be found says so, not a bare code', async () => {
+    const client = stubClient(STORED_MODEL)
+    client.models = async () => ({ problem: { code: 'not-found', message: 'no such device' } })
+    renderPanel(client, DEVICES)
+    expect(await screen.findByText(/找不到这台设备，读不到模型列表/)).toBeDefined()
+    expect(screen.queryByText(/可选模型（not-found）/)).toBeNull()
   })
 })
 

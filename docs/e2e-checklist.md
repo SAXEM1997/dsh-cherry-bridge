@@ -491,6 +491,31 @@ http://127.0.0.1:23023/cherry-remote/api/scope`（宿主换过端口就换端口
 旁注（与协议无关，但记下当次观测）：本机到 `172.17.14.36:23333` 超时，`10.6.0.4:23333`
 可连；记录只描述当时网络，不是配置结论。
 
+### 0.5.0 装机真机（2026-12-01 · 宿主已重启 · 桌面端 ISV-ZYX 2.2.5）
+
+这一轮打的是**装机的 0.5.0 进程内的 HTTP 面**（`http://127.0.0.1:23023/cherry-remote/api`），
+再用它返回的真实 payload 渲染真实面板组件，所以页面拿到的形状就是线上那一份：
+
+| 项 | 结果 | 观测 |
+| --- | --- | --- |
+| 装机版本 | 通过 | `package.json` 为 `0.5.0`，`lib/client.js` 内含新增的 `subagent.model.*` 键 |
+| `GET /subagent/models` | 通过 | 18 个模型、4 个 provider（HomeAPI / Kimi Code / ZhiPu / deepseek），无 `truncated` |
+| 未知设备 | 通过 | `400` + `{problem:{code:"not-found","known":[…]}}` |
+| 缺 `agentId` | 通过 | `400`，seam 未触达 |
+| 未知 agent | 通过 | `200 {problem:{code:"peer-refused",reason:"NOT_FOUND",message:"Agent not found"}}` |
+| 保存 → 回读 | 通过 | PUT 带 `glm-5.4/9d1710…`，GET 原样回显 |
+| 清空即删除 | 通过 | PUT 不带 `defaultModel` 后该键消失 |
+| 面板渲染（真实 payload） | 通过 | 19 个 option（占位 + 18），形如 `K3 · HomeAPI`；已存的对预选为 `GLM 5.4 · HomeAPI` |
+| 服务端散文不上屏 | 通过 | 真实 `Agent not found` 不出现在页面文本里 |
+
+**这一轮抓到一个缺陷并已修**：读不到模型列表时，选择器复用了「目标」那套文案，显示
+`取不到可选目标（peer-refused），可以继续手工填写。`——名词错（选的是模型），而且「可以手工填写」
+在模型这里是假的（只有一个下拉，没有手填入口）；`peer-refused` 恰好是已存 agent 被删/改名时最常见
+的码。修法与用例见 `ui/src/SubagentPanel.tsx` 的 `modelProblemText` 与 `⑯a`/`⑯b`。
+
+仍未验证（与上一节相同的三条，原因未变）：老桌面（≤2.2.3）的 `unsupported`、`truncated`
+（本机 18 个模型，页大小 100）、以及「启用后重启」才成立的半对 `model-pair-incomplete` 与委派端到端。
+
 ## 第三部分：诊断与发布核对
 
 - [ ] `GET /cherry-remote/api/diagnostics` 返回设备状态/连接统计/最近错误摘要，
