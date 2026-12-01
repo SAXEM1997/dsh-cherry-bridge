@@ -756,6 +756,20 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
 
   /** The answer for THIS pair; anything else is "still loading". */
   const modelState = modelAnswer !== undefined && modelAnswer.key === modelKey ? modelAnswer : undefined
+  /** The document's pair, trimmed — what the select must SHOW whatever the list says. */
+  const storedPair =
+    draft !== undefined && draft.modelId.trim() !== '' && draft.providerId.trim() !== ''
+      ? { modelId: draft.modelId.trim(), providerId: draft.providerId.trim() }
+      : undefined
+  /** True only when the list is readable AND carries that exact pair. */
+  const pairListed =
+    storedPair !== undefined &&
+    modelState !== undefined &&
+    modelState.state === 'ready' &&
+    modelState.options.some(
+      (option) => option.modelId === storedPair.modelId && option.providerId === storedPair.providerId,
+    )
+
   /** The stored pair is no longer offered by this desktop's list. */
   const modelInvalidated =
     draft !== undefined &&
@@ -1198,23 +1212,19 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
                     }}
                   >
                     <option value="">{t('subagent.model.default')}</option>
-                    {draft.modelId !== '' &&
-                      draft.providerId !== '' &&
-                      modelState !== undefined &&
-                      modelState.state === 'ready' &&
-                      !modelState.options.some(
-                        (option) =>
-                          option.modelId === draft.modelId.trim() &&
-                          option.providerId === draft.providerId.trim(),
-                      ) && (
-                        // The stored pair is kept selectable so an untouched form
-                        // sends it back: dropping it would clear a setting the
-                        // operator never edited, just because this desktop's list
-                        // no longer offers it.
-                        <option value={JSON.stringify([draft.providerId, draft.modelId])}>
-                          {t('subagent.model.unknown', { id: `${draft.providerId}/${draft.modelId}` })}
-                        </option>
-                      )}
+                    {storedPair !== undefined && !pairListed && (
+                      // The stored pair stays selectable so an untouched form
+                      // sends it back: dropping it would clear a setting the
+                      // operator never edited, just because this desktop's list
+                      // does not offer it — or cannot be read at all (a device
+                      // that went offline leaves `modelState` unset, and the
+                      // select must still SHOW what the document holds).
+                      <option value={JSON.stringify([storedPair.providerId, storedPair.modelId])}>
+                        {t('subagent.model.unknown', {
+                          id: `${storedPair.providerId}/${storedPair.modelId}`,
+                        })}
+                      </option>
+                    )}
                     {modelState !== undefined &&
                       modelState.state === 'ready' &&
                       modelState.options.map((option) => (

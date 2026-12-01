@@ -1168,3 +1168,25 @@ describe('⑫ #426 a half-configured default model reads as a sentence', () => {
     expect(screen.queryByText('model-pair-incomplete')).toBeNull()
   })
 })
+
+describe('⑬ #426 a stored pair is SHOWN even when the list cannot be read', () => {
+  it('⑬a an unreadable list still selects the stored pair, not the blank default', async () => {
+    // The device went offline (or the peer refuses the list): the picker cannot
+    // offer candidates, but the form is still showing a document that NAMES a
+    // model. Rendering "desktop default" there would misreport the saved state,
+    // and the next save would send the same pair back under a false label.
+    // A PADDED pair, so the assertion also pins the trimming: the select's
+    // value and the placeholder option's value must be computed the same way,
+    // or the browser matches neither and shows the first (blank) option.
+    const client = stubClient({
+      ...READY,
+      subagent: { ...READY.subagent, defaultModel: { modelId: ' m-1 ', providerId: ' p-1 ' } },
+    })
+    client.models = async () => ({ problem: { code: 'device-unavailable' } })
+    renderPanel(client, DEVICES)
+    const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
+    await waitFor(() => expect(select.value).toBe(JSON.stringify(['p-1', 'm-1'])))
+    expect(select.disabled).toBe(true)
+    expect(await screen.findByText(/当前列表未提供/)).toBeDefined()
+  })
+})
