@@ -21,6 +21,7 @@ const READ_TOOLS = [
   'cherry_devices',
   'cherry_agents',
   'cherry_workspaces',
+  'cherry_models',
   'cherry_sessions',
   'cherry_read',
   'cherry_events',
@@ -114,10 +115,11 @@ describe('tool parameter schemas: the six read-only tools', () => {  it('registe
     expect(Object.keys(cursor['properties'] as object).sort()).toEqual(['seq', 'sessionId', 'streamEpoch'])
   })
 
-  it('issue #65: exactly the five list tools declare a resumable `cursor`', () => {
+  it('issue #65: exactly the six list tools declare a resumable `cursor`', () => {
     const listTools = [
       'cherry_agents',
       'cherry_workspaces',
+      'cherry_models',
       'cherry_sessions',
       'cherry_interactions',
       'cherry_tasks',
@@ -207,7 +209,7 @@ describe('tool parameter schemas: the six read-only tools', () => {  it('registe
         expect(description, `${definition.name} keeps a retired claim`).not.toMatch(retired)
       }
     }
-    // Anchor: the seven descriptions that speak about tokens in a RESULT are the
+    // Anchor: the eight descriptions that speak about tokens in a RESULT are the
     // ones the positive half above must have covered — assert the count so a
     // silently narrowed regex cannot pass by matching nothing.
     const mentioning = registerAll().filter((definition) =>
@@ -216,6 +218,7 @@ describe('tool parameter schemas: the six read-only tools', () => {  it('registe
     expect(mentioning.map((definition) => definition.name).sort()).toEqual([
       'cherry_agents',
       'cherry_interactions',
+      'cherry_models',
       'cherry_read',
       'cherry_send',
       'cherry_sessions',
@@ -253,11 +256,11 @@ describe('tool parameter schemas: the six read-only tools', () => {  it('registe
 // ---------------------------------------------------------------------------
 
 describe('tool parameter schemas: the complete 15-tool registry (Task 10④)', () => {
-  it('registers exactly the fifteen `cherry_*` tools, in the order M3 documents them', () => {
+  it('registers exactly the sixteen `cherry_*` tools, in the order M3 documents them', () => {
     expect(registerAll().map((definition) => definition.name)).toEqual([...ALL_TOOLS])
   })
 
-  it('every one of the fifteen declares a literal, closed, object-root schema with a description', () => {
+  it('every one of the sixteen declares a literal, closed, object-root schema with a description', () => {
     for (const definition of registerAll()) {
       expect(definition.parameters.type).toBe('object')
       expect(definition.parameters.additionalProperties).toBe(false)

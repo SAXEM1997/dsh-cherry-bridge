@@ -2052,11 +2052,11 @@ var ToolScopeState = class {
 	* assembly, and the host calls it per step. Nothing here is cached, so a
 	* config save or a `rebuild()` changes the answer for the very next step.
 	*
-	* ONE DELIBERATE DIVERGENCE from the fifteen tools' condition, which
+	* ONE DELIBERATE DIVERGENCE from the sixteen tools' condition, which
 	* composes `judgement(agent.id) ?? resolveNow(agent)`: this reads the
 	* GENERATION ONLY.
 	* So a brand-new agent in a permitted workspace answers `false` until the
-	* async round that judges it lands — the other fifteen tools are offered on
+	* async round that judges it lands — the other sixteen tools are offered on
 	* its first step and this one is not. It self-heals on the next round, and it
 	* fails on the STRICTER side, which is the only direction this is allowed to
 	* diverge in: `when` is consulted inside step preparation, where an
@@ -2070,7 +2070,7 @@ var ToolScopeState = class {
 	}
 	/**
 	* The same question answered with the AGENT in hand (#343) — the predicate the
-	* fifteen tools are registered with when the host supports step-time `when`.
+	* sixteen tools are registered with when the host supports step-time `when`.
 	*
 	* It composes the cached judgement with {@link resolveNow}: `when` HAS the
 	* agent (and therefore its `cwd`), so a brand-new agent is judged on its first
@@ -2520,7 +2520,8 @@ function sanitizeDevice(record, state, limits) {
 				pageItems: limits.pageItems,
 				inFlightRequests: limits.inFlightRequests
 			},
-			...limits.messageSummaries === void 0 ? {} : { messageSummaries: limits.messageSummaries }
+			...limits.messageSummaries === void 0 ? {} : { messageSummaries: limits.messageSummaries },
+			...limits.modelSelection === void 0 ? {} : { modelSelection: limits.modelSelection }
 		}
 	};
 }
@@ -2537,8 +2538,17 @@ function projectDevice(raw) {
 		port: typeof value["port"] === "number" ? value["port"] : 0,
 		desktopIdentity: desktopIdentity === "unknown" || /^[0-9a-f]{12}$/.test(desktopIdentity) ? desktopIdentity : digestIdentity(desktopIdentity),
 		...projectLimits(value["limits"]),
-		...projectMessageSummaries(value["messageSummaries"])
+		...projectMessageSummaries(value["messageSummaries"]),
+		...projectModelSelection(value["modelSelection"])
 	};
+}
+/**
+* Re-projects the model-selection bit. Only the literal `true` survives: the
+* report may only ever AMPLIFY what the peer's hello said, so a truthy
+* non-boolean is reported as absent rather than as a capability.
+*/
+function projectModelSelection(raw) {
+	return raw === true ? { modelSelection: true } : {};
 }
 /**
 * Re-projects the ONE capability field, dropping anything that is not a finite
@@ -2967,7 +2977,7 @@ const MAX_RESUME_TOKEN_CHARS = 4096;
 /**
 * The tool name a delegation is exposed to the model under.
 *
-* `cherry_subagent`, not `subagent_cherry`: it has to read as the sixteenth
+* `cherry_subagent`, not `subagent_cherry`: it has to read as the seventeenth
 * `cherry_*` tool so it falls inside the scope subsystem's governed-name list
 * without a second convention.
 */
@@ -4263,7 +4273,8 @@ var DeviceConnection = class {
 			inFlightRequests: positive$2(hello.limits?.["inFlightRequests"]) ?? FALLBACK_LIMITS.inFlightRequests,
 			...unackedBytes === void 0 ? {} : { unackedBytes },
 			...typeof hello.agentMessageSummariesVersion === "number" ? { messageSummaries: hello.agentMessageSummariesVersion } : {},
-			...typeof hello.agentUploadsVersion === "number" ? { uploads: hello.agentUploadsVersion } : {}
+			...typeof hello.agentUploadsVersion === "number" ? { uploads: hello.agentUploadsVersion } : {},
+			...hello.agentSessionModelSelection === true ? { modelSelection: true } : {}
 		};
 		link.client.updateMaxInFlight(businessWindowFor(this.#limits.inFlightRequests));
 		let auth;
@@ -8085,7 +8096,7 @@ function readRender(_args, value) {
 * This is what {@link registerCherryTools} REGISTERS, and nothing else: the
 * contract suite asserts the two sets against each other in both directions. The
 * list the SCOPE subsystem governs is the wider {@link cherryScopeToolNames}
-* — the fifteen here plus the experimental delegation tool, which is registered
+* — the sixteen here plus the experimental delegation tool, which is registered
 * by the subagent subsystem instead. Keeping the two apart is what lets each
 * statement stay true.
 *
@@ -8104,6 +8115,7 @@ const CHERRY_TOOL_NAMES = [
 	"cherry_devices",
 	"cherry_agents",
 	"cherry_workspaces",
+	"cherry_models",
 	"cherry_sessions",
 	"cherry_read",
 	"cherry_events",
@@ -8118,7 +8130,7 @@ const CHERRY_TOOL_NAMES = [
 	"cherry_unpair"
 ];
 /**
-* Every tool name the SCOPE subsystem governs — the fifteen above plus the
+* Every tool name the SCOPE subsystem governs — the sixteen above plus the
 * experimental delegation tool, whose name the operator can rename.
 *
 * Two lists rather than one, because they answer different questions:
@@ -8235,15 +8247,15 @@ var RunAbortedError = class extends Error {
 	}
 };
 /**
-* The six read tools — and, below them, the WHOLE fifteen-tool `cherry_*`
+* The six read tools — and, below them, the WHOLE sixteen-tool `cherry_*`
 * family THIS CLASS defines: six READ-ONLY tools (Task 8), the read-only
 * scheduled-task face (#381), six INTERACTIVE ones (Task 9) and two MANAGEMENT
 * ones (Task 10), plus the registration framework they all share. Kept as one
 * class (rather than per-face closures) so the per-session and per-device state
 * the later faces add has an obvious home.
 *
-* FIFTEEN is the count for THIS CLASS, not for the plugin: `cherry_subagent` is
-* the sixteenth governed name and is defined in `subagentTool.ts`, outside this
+* SIXTEEN is the count for THIS CLASS, not for the plugin: `cherry_subagent` is
+* the seventeenth governed name and is defined in `subagentTool.ts`, outside this
 * class. Keep the two numbers apart — the family list in
 * {@link CHERRY_TOOL_NAMES} and the governed list in {@link cherryScopeToolNames}
 * are asserted against each other, and a header that counts one as the other
@@ -8490,6 +8502,7 @@ var CherryToolEngine = class {
 			this.#devicesTool(),
 			this.#agentsTool(),
 			this.#workspacesTool(),
+			this.#modelsTool(),
 			this.#sessionsTool(),
 			this.#readTool(),
 			this.#eventsTool(),
@@ -9122,6 +9135,73 @@ var CherryToolEngine = class {
 					...this.#listPage(page, binding),
 					systemWorkspace
 				};
+			}
+		});
+	}
+	/**
+	* The model catalogue a NEW session may name (#421).
+	*
+	* Registered unconditionally (ADR-0001): the capability is DISCOVERED, not
+	* pre-registered, so a peer without the hello bit still gets this tool and
+	* answers in band instead of leaving the caller to guess whether the plugin
+	* has the feature at all.
+	*/
+	#modelsTool() {
+		return defineCherryTool({
+			name: "cherry_models",
+			description: "List the models a NEW session may be created with on this desktop (requires desktop 2.2.5+, whose hello advertises `agentSessionModelSelection`). `search` is passed through verbatim: the peer treats it as SPACE-SPLIT terms combined with AND. Paginated: `limit` bounds the TOTAL across pages and is aggregated internally. When the stop point can be named, a truncated answer carries `resumeCursor`, which must be replayed with the same device, agent and search terms.",
+			parameters: {
+				type: "object",
+				properties: {
+					device: {
+						type: "string",
+						description: "Device selector: exact deviceId, or a unique prefix of a deviceId or display name."
+					},
+					agentId: {
+						type: "string",
+						description: "The agent whose models to list."
+					},
+					search: {
+						type: "string",
+						description: "Space-split terms the peer ANDs together over the model name, id and provider. Omit for the whole catalogue."
+					},
+					limit: {
+						type: "integer",
+						description: `Maximum number of models to return in total across pages ${AGGREGATE_LIMIT_BOUNDS}.`
+					},
+					cursor: LIST_CURSOR_PARAMETER
+				},
+				required: ["device", "agentId"],
+				additionalProperties: false
+			},
+			execute: async (args) => {
+				const resolved = await this.#linkOr(requiredString(args, "device"));
+				if (resolved.link === void 0) return resolved.verdict;
+				const { connection, record } = resolved.link;
+				if (connection.limits.modelSelection !== true) return {
+					error: "model-selection-unsupported",
+					message: "this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); create the session without `modelId`/`providerId` to use its default model"
+				};
+				const agentId = requiredString(args, "agentId");
+				const search = optionalString(args["search"]);
+				const params = {
+					agentId,
+					...search === void 0 ? {} : { search }
+				};
+				const binding = {
+					method: "agent.models.list",
+					deviceId: record.deviceId,
+					params
+				};
+				const resume = this.#listResume(args["cursor"], binding);
+				const page = await this.#aggregate(connection, "agent.models.list", params, (result) => ({
+					...arrayOf(result["items"]),
+					nextCursor: result["nextCursor"]
+				}), {
+					limit: aggregateLimit(args["limit"]),
+					...resume === void 0 ? {} : { resume }
+				});
+				return this.#listPage(page, binding);
 			}
 		});
 	}
@@ -13196,6 +13276,7 @@ const LIST_TOKEN_VERSION = "v2";
 const LIST_TOOL_CODES = {
 	"agent.agents.list": "a",
 	"agent.workspaces.list": "w",
+	"agent.models.list": "m",
 	"agent.sessions.list": "s",
 	"agent.interactions.list": "i",
 	"agent.tasks.list": "t",

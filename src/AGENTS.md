@@ -1,7 +1,7 @@
 # AGENTS.md — `src/`
 
 The server half of the bridge: the connection pool, the JSON-RPC client, pairing,
-the fifteen tools, the HTTP face and the settings bundle's API.
+the sixteen tools, the HTTP face and the settings bundle's API.
 
 Loaded automatically when a file tool touches `src/**` (a `bash`-only turn does
 not load it). It holds the CONTRACTS — the protocol basis, the invariants each
@@ -545,7 +545,7 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   a promise that the next guard will falsify.
   `tests/unit/toolSchemas.test.ts` asserts the clause on every description that
   mentions the token (naming the tools would let a future one slip in) and the
-  retired wording across all fifteen, so reverting one to the old text is a red
+  retired wording across all sixteen, so reverting one to the old text is a red
   test rather than a review catch.
 
 ### `AGGREGATE_BYTES`: one budget, two faces
@@ -771,7 +771,7 @@ selector, `cherry_pair` does not.
   empty list, so **nobody** has them (fail-closed: a corrupt/invalid/unreadable
   document lands on the stricter side).
 - **One host mode: step-time `when`.** `tools.resolve` is the contract (#345):
-  the family is ONE registration pass — fifteen `register()` calls sharing one condition
+  the family is ONE registration pass — sixteen `register()` calls sharing one condition
   (`ToolScopeState.visibleForAgent`): `judgement(agent.id) ?? resolveNow(agent)`,
   fail-closed. There is no per-agent `restrict`, `guard`, `agent/created|disposed`
   subscription or recheck timer, and a save is visible on the **next step**.
@@ -794,7 +794,7 @@ selector, `cherry_pair` does not.
   never scope-gated.
 - Capability missing is never papered over: `pending` is a neutral wait,
   `unsupported` is a read-only warning with the real cause and save disabled;
-  under both the fifteen stay **unregistered**.
+  under both the sixteen stay **unregistered**.
 - The scope document lives at `<dataDir>/scope.json` (0600, atomic, monotonic
   `revision`), **not** in profile YAML. A document that fails to parse or has
   invalid fields is rebuilt on the stricter side with `revision` reset to 0,

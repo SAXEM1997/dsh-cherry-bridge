@@ -57,7 +57,7 @@ const RETIRED_SENTENCE = 'exact deviceId, or a unique display-name prefix'
  * parameter descriptions + `cherry_devices` + the unpair top-level clause.
  * See the file comment for the counting method (literal occurrences).
  */
-const CANONICAL_OCCURRENCES_IN_SOURCE = 15
+const CANONICAL_OCCURRENCES_IN_SOURCE = 16
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -70,6 +70,7 @@ const SELECTOR_TOOLS = [
   'cherry_devices',
   'cherry_agents',
   'cherry_workspaces',
+  'cherry_models',
   'cherry_sessions',
   'cherry_read',
   'cherry_events',
@@ -136,7 +137,7 @@ describe('the device selector is documented as DeviceStore.resolve actually beha
     expect(offenders.map((definition) => definition.name)).toEqual([])
   })
 
-  it('src/tools.ts carries the retired sentence zero times and the canonical clause 15 times', () => {
+  it('src/tools.ts carries the retired sentence zero times and the canonical clause 16 times', () => {
     const source = sourceText()
     expect(countOf(source, RETIRED_SENTENCE)).toBe(0)
     expect(countOf(source, CANONICAL_CLAUSE)).toBe(CANONICAL_OCCURRENCES_IN_SOURCE)

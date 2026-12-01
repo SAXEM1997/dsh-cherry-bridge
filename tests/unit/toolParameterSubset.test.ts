@@ -232,7 +232,7 @@ function subsetViolations(schema: unknown, path = 'parameters'): string[] {
 // ---------------------------------------------------------------------------
 
 /**
- * The SIXTEENTH tool: `cherry_subagent`, registered by the subagent subsystem
+ * The SEVENTEENTH tool: `cherry_subagent`, registered by the subagent subsystem
  * rather than by `registerCherryTools` (issue #232).
  *
  * It is checked here because the subset is a property of the host, not of which
@@ -257,8 +257,8 @@ describe('issue #219: the host-enforced JSON Schema subset', () => {
     const definitions = [...registerAll(), subagentTool()]
     // Anchor: the loop must actually walk the whole registry, so a silently
     // emptied fixture cannot pass this by having nothing to check. Sixteen, not
-    // fifteen: the delegation tool's schema is judged by the same host.
-    expect(definitions).toHaveLength(16)
+    // sixteen: the delegation tool's schema is judged by the same host.
+    expect(definitions).toHaveLength(17)
     // One flat assertion, not one per tool: a red run then names EVERY offending
     // tool at once, which is the whole point of the pin (they fail together).
     const violations = definitions.flatMap((definition) =>
@@ -276,7 +276,7 @@ describe('issue #219: the host-enforced JSON Schema subset', () => {
     // registration outright: the tool never existed, and every test was green
     // because no fixture validates. This is the interceptor.
     const definitions = [...registerAll(), subagentTool()]
-    expect(definitions).toHaveLength(16)
+    expect(definitions).toHaveLength(17)
     const violations = definitions.flatMap((definition) =>
       subsetViolations(definition.output.schema, `${definition.name}.output.schema`),
     )
@@ -291,11 +291,13 @@ describe('issue #219: the host-enforced JSON Schema subset', () => {
     const carried: ReadonlyArray<readonly [tool: string, property: string, promise: RegExp]> = [
       ['cherry_agents', 'limit', /min 1, max 1000; values outside that range are clamped/],
       ['cherry_workspaces', 'limit', /min 1, max 1000; values outside that range are clamped/],
+      ['cherry_models', 'limit', /min 1, max 1000; values outside that range are clamped/],
       ['cherry_sessions', 'limit', /min 1, max 1000; values outside that range are clamped/],
       ['cherry_interactions', 'limit', /min 1, max 1000; values outside that range are clamped/],
       ['cherry_read', 'limit', /min 1, max 1000; values outside that range are clamped/],
       ['cherry_agents', 'cursor', /4096 characters is the ceiling/],
       ['cherry_workspaces', 'cursor', /4096 characters is the ceiling/],
+      ['cherry_models', 'cursor', /4096 characters is the ceiling/],
       ['cherry_sessions', 'cursor', /4096 characters is the ceiling/],
       ['cherry_interactions', 'cursor', /4096 characters is the ceiling/],
       ['cherry_read', 'messagesResumeCursor', /4096 characters is the ceiling/],

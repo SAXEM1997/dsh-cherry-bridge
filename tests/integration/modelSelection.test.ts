@@ -200,6 +200,86 @@ describe('issue #421: session-level model selection', () => {
     expect(rig.connection.limits.modelSelection).toBeUndefined()
   })
 
+  it('#421c an old desktop refuses `cherry_models` without a request', async () => {
+    const rig = await makeRig()
+    const verdict = (await rig.call('cherry_models', { device: 'dev-A', agentId: AGENT_ID })) as {
+      error?: string
+    }
+    expect(verdict.error).toBe('model-selection-unsupported')
+    // Proved in band, not on the wire: the tool is registered either way
+    // (ADR-0001), and the refusal must cost no round trip.
+    expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(0)
+  })
+
+  it('#421f a 2.2.5 desktop answers with the models, filtered by search', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentSessionModelSelection: true } },
+      agent: {
+        models: [
+          { modelId: 'deepseek-flash', providerId: 'p-1', name: 'deepseek-flash', providerName: 'new-api' },
+          { modelId: 'glm-5.3', providerId: 'p-1', name: 'glm-5.3', providerName: 'new-api' },
+          { modelId: 'gpt-5', providerId: 'p-2', name: 'gpt-5', providerName: 'openai' },
+        ],
+      },
+    })
+    const page = (await rig.call('cherry_models', {
+      device: 'dev-A',
+      agentId: AGENT_ID,
+      search: 'new-api',
+    })) as { items: Array<Record<string, unknown>>; truncated: boolean }
+    expect(page.items.map((item) => item['modelId'])).toEqual(['deepseek-flash', 'glm-5.3'])
+
+    const requests = rig.fake.readCallsFor('agent.models.list') as Record<string, unknown>[]
+    expect(requests[0]).toMatchObject({ agentId: AGENT_ID, search: 'new-api' })
+    // The peer ANDs the terms, so a search that spans two fields still narrows:
+    // 'glm' alone keeps one model, and the tool passes the string through.
+    const narrow = (await rig.call('cherry_models', {
+      device: 'dev-A',
+      agentId: AGENT_ID,
+      search: 'glm 5.3',
+    })) as { items: Array<Record<string, unknown>> }
+    expect(narrow.items.map((item) => item['modelId'])).toEqual(['glm-5.3'])
+  })
+
+  it('#421g the walk pages with a cursor bound to the search terms', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentSessionModelSelection: true } },
+      agent: {
+        models: [
+          { modelId: 'a', providerId: 'p', name: 'a' },
+          { modelId: 'b', providerId: 'p', name: 'b' },
+        ],
+      },
+    })
+    const first = (await rig.call('cherry_models', { device: 'dev-A', agentId: AGENT_ID, limit: 1 })) as {
+      items: Array<Record<string, unknown>>
+      truncated: boolean
+      resumeCursor?: string
+    }
+    expect(first.items).toHaveLength(1)
+    expect(first.truncated).toBe(true)
+    expect(first.resumeCursor).toBeTruthy()
+
+    const second = (await rig.call('cherry_models', {
+      device: 'dev-A',
+      agentId: AGENT_ID,
+      limit: 1,
+      cursor: first.resumeCursor,
+    })) as { items: Array<Record<string, unknown>> }
+    expect(second.items.map((item) => item['modelId'])).toEqual(['b'])
+
+    // The token names its filters, so a replay with DIFFERENT ones is refused
+    // locally instead of reading another query's page position.
+    await expect(
+      rig.call('cherry_models', {
+        device: 'dev-A',
+        agentId: AGENT_ID,
+        search: 'a',
+        cursor: first.resumeCursor,
+      }),
+    ).rejects.toThrow(/cursor .*same tool, device and filters|does not belong/)
+  })
+
   it('#421e the sanitized report keeps only the literal true', async () => {
     const raw = {
       devices: [

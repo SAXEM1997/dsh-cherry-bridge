@@ -42,7 +42,7 @@ import { failureText } from './text.js'
 import type { AgentCursor } from '@cherrystudio/remote-protocol/agent'
 
 /**
- * The plugin's tool face: the complete fifteen-tool `cherry_*` family — six
+ * The plugin's tool face: the complete sixteen-tool `cherry_*` family — six
  * READ-ONLY tools (Task 8), the read-only scheduled-task face (#381), six
  * INTERACTIVE ones (Task 9) and two MANAGEMENT ones (Task 10) — plus the
  * registration framework they all share.
@@ -172,7 +172,7 @@ interface UploadedSendAttachment extends PreparedSendAttachment {
  * without a delegating agent (a nested/PTC dispatch, a headless run), and
  * `signal` is the caller's required cancellation.
  *
- * `agent` stays `unknown` on purpose: the fifteen `cherry_*` tools address the
+ * `agent` stays `unknown` on purpose: the sixteen `cherry_*` tools address the
  * PEER and never the calling agent, so nothing in this file should be tempted to
  * reach into the host's `Agent` shape. The one tool that does need it
  * (`cherry_subagent`) only forwards it to the seam.
@@ -200,7 +200,7 @@ export interface CherryToolDefinition {
    */
   isConcurrencySafe?(args: unknown): boolean
   /**
-   * `exec` is optional because the fifteen peer tools ignore it entirely: they
+   * `exec` is optional because the sixteen peer tools ignore it entirely: they
    * take their cancellation from the host's own rpc timeouts, not from the
    * caller's signal. A tool that DOES need the calling agent (`cherry_subagent`)
    * declares it required-by-contract in its own body and throws when absent.
@@ -2504,7 +2504,7 @@ interface ProjectionOptions {
  * This is what {@link registerCherryTools} REGISTERS, and nothing else: the
  * contract suite asserts the two sets against each other in both directions. The
  * list the SCOPE subsystem governs is the wider {@link cherryScopeToolNames}
- * — the fifteen here plus the experimental delegation tool, which is registered
+ * — the sixteen here plus the experimental delegation tool, which is registered
  * by the subagent subsystem instead. Keeping the two apart is what lets each
  * statement stay true.
  *
@@ -2523,6 +2523,7 @@ export const CHERRY_TOOL_NAMES: readonly string[] = [
   'cherry_devices',
   'cherry_agents',
   'cherry_workspaces',
+  'cherry_models',
   'cherry_sessions',
   'cherry_read',
   'cherry_events',
@@ -2538,7 +2539,7 @@ export const CHERRY_TOOL_NAMES: readonly string[] = [
 ] as const
 
 /**
- * Every tool name the SCOPE subsystem governs — the fifteen above plus the
+ * Every tool name the SCOPE subsystem governs — the sixteen above plus the
  * experimental delegation tool, whose name the operator can rename.
  *
  * Two lists rather than one, because they answer different questions:
@@ -2608,7 +2609,7 @@ export function registerCherryToolsWithEngine(
    * An engine the ASSEMBLY already owns, reused instead of building one here.
    *
    * The subagent subsystem needs the same engine, and it must not depend on the
-   * tools being registered: the scope subsystem hides these fifteen per
+   * tools being registered: the scope subsystem hides these sixteen per
    * workspace (by default in every workspace), while a delegation is a separate
    * feature an operator can enable on its own. Sharing the instance is what
    * keeps those two lifecycles independent — and it is the reason the engine is
@@ -2714,15 +2715,15 @@ export class RunAbortedError extends Error {
   }
 }
 /**
- * The six read tools — and, below them, the WHOLE fifteen-tool `cherry_*`
+ * The six read tools — and, below them, the WHOLE sixteen-tool `cherry_*`
  * family THIS CLASS defines: six READ-ONLY tools (Task 8), the read-only
  * scheduled-task face (#381), six INTERACTIVE ones (Task 9) and two MANAGEMENT
  * ones (Task 10), plus the registration framework they all share. Kept as one
  * class (rather than per-face closures) so the per-session and per-device state
  * the later faces add has an obvious home.
  *
- * FIFTEEN is the count for THIS CLASS, not for the plugin: `cherry_subagent` is
- * the sixteenth governed name and is defined in `subagentTool.ts`, outside this
+ * SIXTEEN is the count for THIS CLASS, not for the plugin: `cherry_subagent` is
+ * the seventeenth governed name and is defined in `subagentTool.ts`, outside this
  * class. Keep the two numbers apart — the family list in
  * {@link CHERRY_TOOL_NAMES} and the governed list in {@link cherryScopeToolNames}
  * are asserted against each other, and a header that counts one as the other
@@ -3005,6 +3006,7 @@ export class CherryToolEngine {
       this.#devicesTool(),
       this.#agentsTool(),
       this.#workspacesTool(),
+      this.#modelsTool(),
       this.#sessionsTool(),
       this.#readTool(),
       this.#eventsTool(),
@@ -3959,6 +3961,79 @@ export class CherryToolEngine {
           ...(resume === undefined ? {} : { resume }),
         })
         return { ...this.#listPage(page, binding), systemWorkspace }
+      },
+    })
+  }
+
+  /**
+   * The model catalogue a NEW session may name (#421).
+   *
+   * Registered unconditionally (ADR-0001): the capability is DISCOVERED, not
+   * pre-registered, so a peer without the hello bit still gets this tool and
+   * answers in band instead of leaving the caller to guess whether the plugin
+   * has the feature at all.
+   */
+  #modelsTool(): CherryToolDefinition {
+    return defineCherryTool({
+      name: 'cherry_models',
+      description:
+        'List the models a NEW session may be created with on this desktop (requires desktop ' +
+        '2.2.5+, whose hello advertises `agentSessionModelSelection`). `search` is passed through ' +
+        "verbatim: the peer treats it as SPACE-SPLIT terms combined with AND. Paginated: `limit` " +
+        'bounds the TOTAL across pages and is aggregated internally. When the stop point can be ' +
+        'named, a truncated answer carries `resumeCursor`, which must be replayed with the same ' +
+        'device, agent and search terms.',
+      parameters: {
+        type: 'object',
+        properties: {
+          device: { type: 'string', description: 'Device selector: exact deviceId, or a unique prefix of a deviceId or display name.' },
+          agentId: { type: 'string', description: 'The agent whose models to list.' },
+          search: {
+            type: 'string',
+            description:
+              'Space-split terms the peer ANDs together over the model name, id and provider. ' +
+              'Omit for the whole catalogue.',
+          },
+          limit: {
+            type: 'integer',
+            description: `Maximum number of models to return in total across pages ${AGGREGATE_LIMIT_BOUNDS}.`,
+          },
+          cursor: LIST_CURSOR_PARAMETER,
+        },
+        required: ['device', 'agentId'],
+        additionalProperties: false,
+      },
+      execute: async (args) => {
+        const resolved = await this.#linkOr(requiredString(args, 'device'))
+        if (resolved.link === undefined) return resolved.verdict
+        const { connection, record } = resolved.link
+        // The gate is the hello BIT, not a probe: `sessions.create` is a strict
+        // object on the old peer, so the feature is unusable there whatever the
+        // listing would answer. Saying so here costs no round trip.
+        if (connection.limits.modelSelection !== true) {
+          return {
+            error: 'model-selection-unsupported',
+            message:
+              'this desktop does not advertise session model selection (needs Cherry Studio ' +
+              '2.2.5+); create the session without `modelId`/`providerId` to use its default model',
+          } satisfies Record<string, unknown>
+        }
+        const agentId = requiredString(args, 'agentId')
+        const search = optionalString(args['search'])
+        const params = {
+          agentId,
+          ...(search === undefined ? {} : { search }),
+        }
+        const binding: ListResumeBinding = { method: 'agent.models.list', deviceId: record.deviceId, params }
+        const resume = this.#listResume(args['cursor'], binding)
+        const page = await this.#aggregate(
+          connection,
+          'agent.models.list',
+          params,
+          (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
+          { limit: aggregateLimit(args['limit']), ...(resume === undefined ? {} : { resume }) },
+        )
+        return this.#listPage(page, binding)
       },
     })
   }
@@ -10197,6 +10272,7 @@ const LIST_TOKEN_VERSION = 'v2'
 const LIST_TOOL_CODES: Readonly<Record<string, string>> = {
   'agent.agents.list': 'a',
   'agent.workspaces.list': 'w',
+  'agent.models.list': 'm',
   'agent.sessions.list': 's',
   'agent.interactions.list': 'i',
   'agent.tasks.list': 't',
