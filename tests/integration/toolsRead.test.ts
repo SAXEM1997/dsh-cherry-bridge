@@ -250,11 +250,12 @@ async function makeRig(options: FakeCherryOptions = {}, rigOptions: RigOptions =
   return rig
 }
 
-/** The six read-only tools this task registers, in registration order. */
+/** The read-only tools this task registers, in registration order. */
 const READ_TOOL_NAMES = [
   'cherry_devices',
   'cherry_agents',
   'cherry_workspaces',
+  'cherry_models',
   'cherry_sessions',
   'cherry_read',
   'cherry_events',
@@ -2010,12 +2011,12 @@ describe('read-only cherry tools over a real loopback channel', () => {
 })
 
 describe('read-only cherry tools: registration framework', () => {
-  it('registers exactly the six read-only tools this task owns, ahead of the rest of the family', async () => {
+  it('registers exactly the read-only tools this task owns, ahead of the rest of the family', async () => {
     const rig = await makeRig()
     // Task 9 appends six INTERACTIVE tools and Task 10 two MANAGEMENT tools to
     // the same registry, so this task's claim is about the read-only PREFIX it
     // owns — its order and its exact membership — not about being the whole
-    // registry. The full 15-tool set assertion belongs to Task 10④.
+    // registry. The full family-width assertion belongs to Task 10④.
     expect(rig.ctx.definitions.slice(0, READ_TOOL_NAMES.length).map((definition) => definition.name)).toEqual(
       READ_TOOL_NAMES,
     )
@@ -2690,9 +2691,9 @@ describe('issue #65: list walks are resumable', () => {
     expect(page.nextCursor).toBeUndefined()
   })
 
-  it('⑰g the four list tools declare the `cursor` input and no result carries a raw `nextCursor`', async () => {
+  it('⑰g the list tools declare the `cursor` input and no result carries a raw `nextCursor`', async () => {
     const rig = await makeRig({ agent: { agents: agentsFixture(3) as never, sessions: sessionsFixture(3) as never } })
-    for (const tool of ['cherry_agents', 'cherry_sessions', 'cherry_workspaces', 'cherry_interactions']) {
+    for (const tool of ['cherry_agents', 'cherry_sessions', 'cherry_workspaces', 'cherry_models', 'cherry_interactions']) {
       const parameters = rig.tool(tool).parameters as { properties?: Record<string, unknown> }
       expect(Object.keys(parameters.properties ?? {})).toContain('cursor')
     }

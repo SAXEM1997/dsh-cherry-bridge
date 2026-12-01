@@ -1,7 +1,7 @@
 # AGENTS.md — `src/`
 
 The server half of the bridge: the connection pool, the JSON-RPC client, pairing,
-the fifteen tools, the HTTP face and the settings bundle's API.
+the sixteen tools, the HTTP face and the settings bundle's API.
 
 Loaded automatically when a file tool touches `src/**` (a `bash`-only turn does
 not load it). It holds the CONTRACTS — the protocol basis, the invariants each
@@ -16,7 +16,7 @@ Pinned at **exact versions**, no `^`, with contract assertions on the pins:
 
 | Package | Version |
 | --- | --- |
-| `@cherrystudio/remote-protocol` | `0.8.0` |
+| `@cherrystudio/remote-protocol` | `0.10.0` |
 | `@cherrystudio/remote-transport` | `0.2.5` |
 | `ws` | `8.22.0` |
 | `zod` | `4.3.4` |
@@ -447,7 +447,7 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
 
     list:v2:<tool>:<device12>:<filters8>:<checksum8>:<peer position>
 
-- One character per tool (`a`/`w`/`s`/`i`/`t`/`r`) instead of the method name, a 12-hex
+- One character per tool (`a`/`w`/`m`/`s`/`i`/`t`/`r`) instead of the method name, a 12-hex
   **digest** of the deviceId instead of the 36-character UUID, an 8-hex filter
   fingerprint, and an 8-hex checksum. The peer position goes **last and
   verbatim** (it may contain the delimiter — the desktop's session cursor is
@@ -504,7 +504,7 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   refused remainder yields no token at all — `truncated` already says the
   walk was cut, and the remedy then follows the REASON rather than the absence:
   a `'limit'` stop answers to a wider `limit` only where the caller owns that
-  ceiling (`cherry_read` and the four list tools — a WAIT answer's `'limit'` is
+  ceiling (`cherry_read` and the five list tools — a WAIT answer's `'limit'` is
   its own fixed message allowance, so `cherry_read` is the way further), an
   `'aggregate-bytes'` stop is that answer's own output budget (more round trips,
   same budget), a `'safety-bound'` stop is an internal circuit breaker a caller
@@ -545,7 +545,7 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   a promise that the next guard will falsify.
   `tests/unit/toolSchemas.test.ts` asserts the clause on every description that
   mentions the token (naming the tools would let a future one slip in) and the
-  retired wording across all fifteen, so reverting one to the old text is a red
+  retired wording across all sixteen, so reverting one to the old text is a red
   test rather than a review catch.
 
 ### `AGGREGATE_BYTES`: one budget, two faces
@@ -762,16 +762,16 @@ and display-name prefixes (one filter, store order, deduplicated by `deviceId`)
 `candidates`). `cherry_devices` returns either verdict as a structured result;
 every other tool **throws** when nothing matches. A quarantined archive
 (`archive-quarantined`) outranks all of this. `tests/unit/toolDeviceDocSync.test.ts`
-pins the selector clause in every tool schema — 14 tools take a `device`
+pins the selector clause in every tool schema — 15 tools take a `device`
 selector, `cherry_pair` does not.
 
 ### Scope: hiding, not refusing
 
-- The 15 tools are decided **per workspace**; the default is `selected` + an
+- The 16 tools are decided **per workspace**; the default is `selected` + an
   empty list, so **nobody** has them (fail-closed: a corrupt/invalid/unreadable
   document lands on the stricter side).
 - **One host mode: step-time `when`.** `tools.resolve` is the contract (#345):
-  the family is ONE registration pass — fifteen `register()` calls sharing one condition
+  the family is ONE registration pass — sixteen `register()` calls sharing one condition
   (`ToolScopeState.visibleForAgent`): `judgement(agent.id) ?? resolveNow(agent)`,
   fail-closed. There is no per-agent `restrict`, `guard`, `agent/created|disposed`
   subscription or recheck timer, and a save is visible on the **next step**.
@@ -782,7 +782,7 @@ selector, `cherry_pair` does not.
   `^24.22.3 || >=26.13.1`), which nobody has run this plugin on: not narrowed,
   so an alpha host satisfies the gate while being unsupported in practice.
 - A throwing condition would fail step PREPARATION
-  (`TOOL_ACTIVATION_FAILED`), so it answers false; 15 calls/step ≈ 3 µs.
+  (`TOOL_ACTIVATION_FAILED`), so it answers false; 16 calls/step ≈ 3 µs.
 - ONE generation token per judgement round, bumped by its start, `save()` and
   `invalidateDerived()`: a losing round commits nothing (list, map, judgements
   alike). `mount()` has an identity too — a second mount releases the first, a
@@ -794,7 +794,7 @@ selector, `cherry_pair` does not.
   never scope-gated.
 - Capability missing is never papered over: `pending` is a neutral wait,
   `unsupported` is a read-only warning with the real cause and save disabled;
-  under both the fifteen stay **unregistered**.
+  under both the sixteen stay **unregistered**.
 - The scope document lives at `<dataDir>/scope.json` (0600, atomic, monotonic
   `revision`), **not** in profile YAML. A document that fails to parse or has
   invalid fields is rebuilt on the stricter side with `revision` reset to 0,

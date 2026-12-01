@@ -19,7 +19,7 @@ import {
   UploadInterruptedError,
   UploadRefusedError,
 } from './connection.js'
-import type { DeviceConnection, DeviceState } from './connection.js'
+import type { DeviceConnection, DeviceState, EffectiveLimits } from './connection.js'
 import type { DeviceRecord, DeviceResolution, DeviceStore } from './deviceStore.js'
 import { LastCandidateHostError, QUARANTINE_RECOVERY, QuarantinedArchiveError } from './deviceStore.js'
 import {
@@ -42,7 +42,7 @@ import { failureText } from './text.js'
 import type { AgentCursor } from '@cherrystudio/remote-protocol/agent'
 
 /**
- * The plugin's tool face: the complete fifteen-tool `cherry_*` family — six
+ * The plugin's tool face: the complete sixteen-tool `cherry_*` family — six
  * READ-ONLY tools (Task 8), the read-only scheduled-task face (#381), six
  * INTERACTIVE ones (Task 9) and two MANAGEMENT ones (Task 10) — plus the
  * registration framework they all share.
@@ -172,7 +172,7 @@ interface UploadedSendAttachment extends PreparedSendAttachment {
  * without a delegating agent (a nested/PTC dispatch, a headless run), and
  * `signal` is the caller's required cancellation.
  *
- * `agent` stays `unknown` on purpose: the fifteen `cherry_*` tools address the
+ * `agent` stays `unknown` on purpose: the sixteen `cherry_*` tools address the
  * PEER and never the calling agent, so nothing in this file should be tempted to
  * reach into the host's `Agent` shape. The one tool that does need it
  * (`cherry_subagent`) only forwards it to the seam.
@@ -200,7 +200,7 @@ export interface CherryToolDefinition {
    */
   isConcurrencySafe?(args: unknown): boolean
   /**
-   * `exec` is optional because the fifteen peer tools ignore it entirely: they
+   * `exec` is optional because the sixteen peer tools ignore it entirely: they
    * take their cancellation from the host's own rpc timeouts, not from the
    * caller's signal. A tool that DOES need the calling agent (`cherry_subagent`)
    * declares it required-by-contract in its own body and throws when absent.
@@ -2504,7 +2504,7 @@ interface ProjectionOptions {
  * This is what {@link registerCherryTools} REGISTERS, and nothing else: the
  * contract suite asserts the two sets against each other in both directions. The
  * list the SCOPE subsystem governs is the wider {@link cherryScopeToolNames}
- * — the fifteen here plus the experimental delegation tool, which is registered
+ * — the sixteen here plus the experimental delegation tool, which is registered
  * by the subagent subsystem instead. Keeping the two apart is what lets each
  * statement stay true.
  *
@@ -2523,6 +2523,7 @@ export const CHERRY_TOOL_NAMES: readonly string[] = [
   'cherry_devices',
   'cherry_agents',
   'cherry_workspaces',
+  'cherry_models',
   'cherry_sessions',
   'cherry_read',
   'cherry_events',
@@ -2538,7 +2539,7 @@ export const CHERRY_TOOL_NAMES: readonly string[] = [
 ] as const
 
 /**
- * Every tool name the SCOPE subsystem governs — the fifteen above plus the
+ * Every tool name the SCOPE subsystem governs — the sixteen above plus the
  * experimental delegation tool, whose name the operator can rename.
  *
  * Two lists rather than one, because they answer different questions:
@@ -2608,7 +2609,7 @@ export function registerCherryToolsWithEngine(
    * An engine the ASSEMBLY already owns, reused instead of building one here.
    *
    * The subagent subsystem needs the same engine, and it must not depend on the
-   * tools being registered: the scope subsystem hides these fifteen per
+   * tools being registered: the scope subsystem hides these sixteen per
    * workspace (by default in every workspace), while a delegation is a separate
    * feature an operator can enable on its own. Sharing the instance is what
    * keeps those two lifecycles independent — and it is the reason the engine is
@@ -2714,15 +2715,83 @@ export class RunAbortedError extends Error {
   }
 }
 /**
- * The six read tools — and, below them, the WHOLE fifteen-tool `cherry_*`
+ * The model a NEW session may name (#421): the 2.2.5 desktop takes an optional
+ * `{modelId, providerId}` on `agent.sessions.create`.
+ *
+ * Two refusals happen BEFORE the wire, because both are cheaper and clearer
+ * here than at the peer: half a pair names no model at all, and a peer that
+ * never advertised `agentSessionModelSelection` takes a STRICT params object,
+ * so sending the key is a protocol violation rather than an ignored extra.
+ *
+ * Returns `{}` when the caller named no model — the unchanged behaviour every
+ * older desktop keeps.
+ */
+/**
+ * The one wording both refusals use, so two error paths do not carry two
+ * near-copies that drift apart.
+ */
+function MODEL_SELECTION_UNSUPPORTED_MESSAGE(): string {
+  return (
+    'this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); ' +
+    'omit `modelId`/`providerId` to create the session on its default model.'
+  )
+}
+
+function sessionModelArgument(
+  args: Record<string, unknown>,
+  limits: EffectiveLimits,
+): { model?: { modelId: string; providerId: string } } | { error: string; message: string } {
+  const modelId = optionalString(args['modelId'])
+  const providerId = optionalString(args['providerId'])
+  if (modelId === undefined && providerId === undefined) return {}
+  if (modelId === undefined || providerId === undefined) {
+    return {
+      error: 'model-pair-incomplete',
+      message:
+        '`modelId` and `providerId` must be passed together — the protocol has no half-model, ' +
+        `and \`${modelId === undefined ? 'providerId' : 'modelId'}\` alone names nothing to run on`,
+    }
+  }
+  if (limits.modelSelection !== true) {
+    return {
+      error: 'model-selection-unsupported',
+      message: MODEL_SELECTION_UNSUPPORTED_MESSAGE(),
+    }
+  }
+  return { model: { modelId, providerId } }
+}
+
+/**
+ * The `MODEL_UNAVAILABLE` receipt a 2.2.5 desktop answers when the chosen model
+ * vanished between listing and creating (#421).
+ *
+ * Surfaced with the ids the caller sent: the code says WHAT failed, the ids say
+ * WHICH model, and a caller that re-lists can see the pair is gone. Falling back
+ * to the desktop default would create a session nobody asked for.
+ */
+function modelUnavailableVerdict(
+  error: unknown,
+  model: { modelId: string; providerId: string },
+): Record<string, unknown> | undefined {
+  if (failureReason(error) !== 'MODEL_UNAVAILABLE') return undefined
+  return {
+    error: 'MODEL_UNAVAILABLE',
+    modelId: model.modelId,
+    providerId: model.providerId,
+    message: `the desktop no longer offers ${model.providerId}/${model.modelId}; list the models again and pick another`,
+  }
+}
+
+/**
+ * The six read tools — and, below them, the WHOLE sixteen-tool `cherry_*`
  * family THIS CLASS defines: six READ-ONLY tools (Task 8), the read-only
  * scheduled-task face (#381), six INTERACTIVE ones (Task 9) and two MANAGEMENT
  * ones (Task 10), plus the registration framework they all share. Kept as one
  * class (rather than per-face closures) so the per-session and per-device state
  * the later faces add has an obvious home.
  *
- * FIFTEEN is the count for THIS CLASS, not for the plugin: `cherry_subagent` is
- * the sixteenth governed name and is defined in `subagentTool.ts`, outside this
+ * SIXTEEN is the count for THIS CLASS, not for the plugin: `cherry_subagent` is
+ * the seventeenth governed name and is defined in `subagentTool.ts`, outside this
  * class. Keep the two numbers apart — the family list in
  * {@link CHERRY_TOOL_NAMES} and the governed list in {@link cherryScopeToolNames}
  * are asserted against each other, and a header that counts one as the other
@@ -3005,6 +3074,7 @@ export class CherryToolEngine {
       this.#devicesTool(),
       this.#agentsTool(),
       this.#workspacesTool(),
+      this.#modelsTool(),
       this.#sessionsTool(),
       this.#readTool(),
       this.#eventsTool(),
@@ -3959,6 +4029,97 @@ export class CherryToolEngine {
           ...(resume === undefined ? {} : { resume }),
         })
         return { ...this.#listPage(page, binding), systemWorkspace }
+      },
+    })
+  }
+
+  /**
+   * The model catalogue a NEW session may name (#421).
+   *
+   * Registered unconditionally (ADR-0001): the capability is DISCOVERED, not
+   * pre-registered, so a peer without the hello bit still gets this tool and
+   * answers in band instead of leaving the caller to guess whether the plugin
+   * has the feature at all.
+   */
+  #modelsTool(): CherryToolDefinition {
+    return defineCherryTool({
+      name: 'cherry_models',
+      description:
+        'List the models a NEW session may be created with on this desktop (requires desktop ' +
+        '2.2.5+, whose hello advertises `agentSessionModelSelection`). `search` is passed through ' +
+        "verbatim: the peer treats it as SPACE-SPLIT terms combined with AND. Paginated: `limit` " +
+        'bounds the TOTAL across pages and is aggregated internally. When the stop point can be ' +
+        'named, a truncated answer carries `resumeCursor`, which must be replayed with the same ' +
+        'device, agent and search terms.',
+      parameters: {
+        type: 'object',
+        properties: {
+          device: { type: 'string', description: 'Device selector: exact deviceId, or a unique prefix of a deviceId or display name.' },
+          agentId: { type: 'string', description: 'The agent whose models to list.' },
+          search: {
+            type: 'string',
+            description:
+              'Space-split terms the peer ANDs together over the model name, id and provider. ' +
+              'Omit for the whole catalogue.',
+          },
+          limit: {
+            type: 'integer',
+            description: `Maximum number of models to return in total across pages ${AGGREGATE_LIMIT_BOUNDS}.`,
+          },
+          cursor: LIST_CURSOR_PARAMETER,
+        },
+        required: ['device', 'agentId'],
+        additionalProperties: false,
+      },
+      execute: async (args) => {
+        const resolved = await this.#linkOr(requiredString(args, 'device'))
+        if (resolved.link === undefined) return resolved.verdict
+        const { connection, record } = resolved.link
+        // The gate is the hello BIT, not a probe: `sessions.create` is a strict
+        // object on the old peer, so the feature is unusable there whatever the
+        // listing would answer. Saying so here costs no round trip.
+        if (connection.limits.modelSelection !== true) {
+          return {
+            error: 'model-selection-unsupported',
+            message:
+              'this desktop does not advertise session model selection (needs Cherry Studio ' +
+              '2.2.5+); create the session without `modelId`/`providerId` to use its default model',
+          } satisfies Record<string, unknown>
+        }
+        const agentId = requiredString(args, 'agentId')
+        const search = optionalString(args['search'])
+        const params = {
+          agentId,
+          ...(search === undefined ? {} : { search }),
+        }
+        const binding: ListResumeBinding = { method: 'agent.models.list', deviceId: record.deviceId, params }
+        const resume = this.#listResume(args['cursor'], binding)
+        let page: CherryPage<Record<string, unknown>>
+        try {
+          page = await this.#aggregate(
+            connection,
+            'agent.models.list',
+            params,
+            (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
+            { limit: aggregateLimit(args['limit']), ...(resume === undefined ? {} : { resume }) },
+          )
+        } catch (error) {
+          // The hello bit is authoritative for the CREATE arm, but the listing
+          // is a method of its own: a peer can advertise selection and still not
+          // serve `agent.models.list` (a build between the two, a proxy that
+          // filters methods). Reporting `-32601` raw would name a JSON-RPC code
+          // instead of the missing capability, so it is folded into the same
+          // verdict the no-bit arm answers — and the message keeps the
+          // inconsistency visible to whoever has to explain it.
+          if (!isMethodNotFound(error)) throw error
+          return {
+            error: 'model-selection-unsupported',
+            message:
+              MODEL_SELECTION_UNSUPPORTED_MESSAGE() +
+              ' The peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop.',
+          } satisfies Record<string, unknown>
+        }
+        return this.#listPage(page, binding)
       },
     })
   }
@@ -5816,7 +5977,9 @@ export class CherryToolEngine {
         'explicit: pass `workspaceId` for a registered workspace, or `workspace: "system"` for ' +
         'the system workspace (which has no enumerable id). There is no implicit default. The ' +
         'receipt carries only the sessionId, so the workspace identity is read back through ' +
-        'agent.sessions.get.',
+        'agent.sessions.get. On desktop 2.2.5+ a `modelId`+`providerId` PAIR pins the model the ' +
+        'new session runs on (list the pairs with `cherry_models`); on an older desktop a pair ' +
+        'is refused with `model-selection-unsupported` rather than silently ignored.',
       parameters: {
         type: 'object',
         properties: {
@@ -5834,6 +5997,18 @@ export class CherryToolEngine {
               'The literal "system" selects the system workspace. Mutually exclusive with `workspaceId`.',
           },
           title: { type: 'string', description: 'Optional session title.' },
+          modelId: {
+            type: 'string',
+            description:
+              'The model id for the NEW session (desktop 2.2.5+ only). Must be passed together ' +
+              'with `providerId`; list the pairs with `cherry_models`.',
+          },
+          providerId: {
+            type: 'string',
+            description:
+              'The provider id that owns `modelId` (desktop 2.2.5+ only). Must be passed ' +
+              'together with `modelId`.',
+          },
           commandId: {
             type: 'string',
             description:
@@ -5878,13 +6053,24 @@ export class CherryToolEngine {
           } satisfies Record<string, unknown>
         }
 
-        const receipt = await this.#command(connection, 'agent.sessions.create', {
-          commandId: this.#commandId(args),
-          agentId,
-          // The two protocol branches are mutually exclusive by construction.
-          ...(system ? { workspace: { kind: 'system' } } : { workspaceId }),
-          ...(title === undefined ? {} : { title }),
-        })
+        const chosen = sessionModelArgument(args, connection.limits)
+        if ('error' in chosen) return chosen
+        let receipt: Record<string, unknown>
+        try {
+          receipt = await this.#command(connection, 'agent.sessions.create', {
+            commandId: this.#commandId(args),
+            agentId,
+            // The two protocol branches are mutually exclusive by construction.
+            ...(system ? { workspace: { kind: 'system' } } : { workspaceId }),
+            ...(title === undefined ? {} : { title }),
+            ...(chosen.model === undefined ? {} : { model: chosen.model }),
+          })
+        } catch (error) {
+          const verdict =
+            chosen.model === undefined ? undefined : modelUnavailableVerdict(error, chosen.model)
+          if (verdict !== undefined) return verdict
+          throw error
+        }
 
         const sessionId = typeof receipt['sessionId'] === 'string' ? receipt['sessionId'] : undefined
         if (sessionId === undefined) {
@@ -10127,7 +10313,7 @@ export function parseMessageResume(value: unknown): MessageResume | undefined {
     return { kind: 'anchor', messageId }
   }
   if (token.startsWith(LIST_RESUME_PREFIX)) {
-    // Issue #72, the other direction: a token the four list tools minted. The
+    // Issue #72, the other direction: a token another list tool minted. The
     // two faces are told apart by PREFIX, never by scanning a position for our
     // own marker — `cursor:list:20` above is still a message cursor. (The branch
     // above is the one exception, and it is not about the peer's format: it
@@ -10197,6 +10383,7 @@ const LIST_TOKEN_VERSION = 'v2'
 const LIST_TOOL_CODES: Readonly<Record<string, string>> = {
   'agent.agents.list': 'a',
   'agent.workspaces.list': 'w',
+  'agent.models.list': 'm',
   'agent.sessions.list': 's',
   'agent.interactions.list': 'i',
   'agent.tasks.list': 't',

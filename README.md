@@ -31,14 +31,14 @@ flowchart TB
 
 - 包名：`dsh-cherry-bridge`，插件 id：`cherry-remote`
 - 传输：默认 `ws://` + Noise XX（加密由 Noise 记录层提供）；桌面端位于 TLS 前置之后时拨 `wss://`，私有 CA 的信任由 `wsTls` 提供
-- 工具面：15 个 `cherry_*` 工具，外加第 16 个 `cherry_subagent`（**实验性、默认关闭**的跨端委派，见[实验性子智能体](#实验性子智能体)），**按工作区**启用，默认**谁都没有**（见「启用范围」）
+- 工具面：16 个 `cherry_*` 工具，外加第 17 个 `cherry_subagent`（**实验性、默认关闭**的跨端委派，见[实验性子智能体](#实验性子智能体)），**按工作区**启用，默认**谁都没有**（见「启用范围」）
 - 设置页与 HTTP 面：宿主 Web 服务器上的同源前缀 `/cherry-remote/api`
 
 ## 安装
 
 > **DSH 版本需求**：`>=0.2.2-rc.1 <0.3.0-0`（由 `package.json` 的 `engines.dsh` 声明；不满足时 bundle 被跳过、设置页里该插件的行被禁用，确需在区间外使用可用 `dsh plugin allow-version` 精确豁免。0.3.0 需重新评估兼容性后再放开）。区间因 `includePrerelease` 语义也包含 **0.2.3-alpha.\***，但该线把 cordis 抬到 `4.2.0-alpha.2`、node 抬到 `^24.22.3`，**尚未在本插件上验证**：它满足版本门，实际按不支持对待。
 >
-> **Cherry Studio 兼容范围**：桌面端 **2.1.4 – 2.2.5 已核对**（2.2.2 与 2.2.5 各跑过真机冒烟）——`v3` 自定义地址二维码需 **2.1.8+**，2.1.4–2.1.7 的 `v2` 二维码同样可用。2.1.9/2.1.10 与 2.1.8 在 remote-access 面上只差桌面端发送链的一处健壮性修复（PR #22593，不影响客户端）。2.2.5 起桌面端内置协议包换成 `0.10.0` / `0.2.8`，相对 `0.8.0` 只新增 `agent.models.list`、`agent.sessions.create` 的可选 `model` 与一个 hello 能力位，线路版本仍是 `[1]`；冒烟已证实「建会话 → 发送（含附件上传）→ 等待 → 读取（含读图）」照旧。区间外未经验证：握手只协商协议版本 `[1]`，不兼容时会以 `unreachable` 明确失败，不会静默出错。协议包钉在 `0.8.0` / `0.2.5`：transport `0.2.6` 只改许可证头、`0.2.8` 只改 `LICENSE` 与 `package.json`（JS 逐字节相同），`0.8.0` 相对 `0.7.0` 只新增 `agent.tasks.*`，所以 2.1.10 的 `0.7.0` / `0.2.5`、2.2.2 的 `0.8.0` / `0.2.6` 与 2.2.5 的 `0.10.0` / `0.2.8` 与我方使用的线路完全相同。
+> **Cherry Studio 兼容范围**：桌面端 **2.1.4 – 2.2.5 已核对**（2.2.2 与 2.2.5 各跑过真机冒烟）——`v3` 自定义地址二维码需 **2.1.8+**，2.1.4–2.1.7 的 `v2` 二维码同样可用。2.1.9/2.1.10 与 2.1.8 在 remote-access 面上只差桌面端发送链的一处健壮性修复（PR #22593，不影响客户端）。2.2.5 起桌面端内置协议包换成 `0.10.0` / `0.2.8`，相对 `0.8.0` 只新增 `agent.models.list`、`agent.sessions.create` 的可选 `model` 与一个 hello 能力位，线路版本仍是 `[1]`；冒烟已证实「建会话 → 发送（含附件上传）→ 等待 → 读取（含读图）」照旧。区间外未经验证：握手只协商协议版本 `[1]`，不兼容时会以 `unreachable` 明确失败，不会静默出错。协议包钉在 `0.10.0` / `0.2.5`：transport `0.2.6` 只改许可证头、`0.2.8` 只改 `LICENSE` 与 `package.json`（JS 逐字节相同），`0.10.0` 相对 `0.8.0` 只增 `agent.models.list`、`sessions.create` 的可选 `model` 与一个 hello 位（`0.8.0` 相对 `0.7.0` 只新增 `agent.tasks.*`），所以 2.1.10 的 `0.7.0` / `0.2.5`、2.2.2 的 `0.8.0` / `0.2.6` 与 2.2.5 的 `0.10.0` / `0.2.8` 与我方使用的线路完全相同。
 
 ```bash
 # 从 npm 安装（推荐，钉住版本）
@@ -106,6 +106,7 @@ cherry_interactions → 看待答的提问/审批卡；cherry_respond 作答
 | `cherry_devices` | 列出已配对设备及连接状态（`connected`/`connecting`/`offline`/`disabled`/`identity-mismatch`）。`action: "forget"` 可遗忘指定地址（从拨号列表移除，且桌面再广播也不会被重新学习，直到 `remember` 或重新配对）；`action: "remember"` 撤销该标记（下次握手可重新学习）；两者都需要 `device` 与 `hosts`。 |
 | `cherry_agents` | 列出某设备上可用的 agent（分页）。被截断时必带 `truncated`+`truncationReason`（`limit` 或 `safety-bound`，后者是 1000 条内部上限）；停点可命名时还给出 `resumeCursor`——用同一 device 与过滤条件把它回传为 `cursor` 即可从停点继续（此时 `limit` 约束的是下一次回答）；跨工具/设备/过滤条件的令牌会被**本地拒绝**，不会转发给对端。 |
 | `cherry_workspaces` | 列出某 agent 的**已注册**工作区，以及是否存在系统工作区。被截断时必带 `truncated`+`truncationReason`；停点可命名时还给出 `resumeCursor`——用相同过滤条件回传为 `cursor` 即可续读。 |
+| `cherry_models` | 列出**新建会话**时可选的桌面端模型（需桌面 2.2.5+，hello 广告 `agentSessionModelSelection`）。`search` 原样透传，桌面按空格分词 AND 过滤。不支持的老桌面回 `model-selection-unsupported`，不发请求。分页与 `cherry_workspaces` 相同，`resumeCursor` 须用同一 device / agent / search 回传。 |
 | `cherry_sessions` | 列出某 agent 的会话，可按工作区过滤。被截断时必带 `truncated`+`truncationReason`（`limit` 或 `safety-bound`），停点可命名时还给出 `resumeCursor`——用同一 device 与**相同过滤条件**把它回传为 `cursor` 即可从停点继续（此时 `limit` 约束的是下一次回答）；跨工具/设备/过滤条件的令牌会被**本地拒绝**。 |
 | `cherry_read` | 读会话消息历史快照，**从新到旧**返回（`limit` 丢掉的是**最旧**的消息）。失败消息在桌面端给出时附带 `failure: {reasonCode, retryable, message}`（对端分类、是否值得重试、对端自己的有界摘要；其 `source`/`context` 不投影到回答里）。附件 part **默认**只回 `name`/`mediaType`/`byteLength`，`content` 为空——字节不取。这覆盖桌面端可能发来的两种形状：`file` part（`name` 即文件名，`byteLength` 取自它的 ref）；以及桌面端用于**未上传**附件的旧式 `data` part——`name: "file"`，元数据以 JSON 形式放在 `content.text` 里（`{"mediaType":…,"filename":…}`），同样字段被取出结构化，`filename: null` 则不报 `name`，且只有当该对象里的每个键都是这两个上报字段时才清空 `content`（带额外键时保留原始文本）。其他 `name` 的 `data` part（例如任务事件）不是附件，原样透传。**`includeImages: true` 时**，对端上传的 `file` 图片（PNG/JPEG/WebP/GIF，且为本部署接受）会经 `agent.content.read` 取字节、校验 sha256、存入宿主附件库，并在快照旁以 image block 返回；调用路由的模型必须声明 image 输入，否则在取任何字节前就拒绝。每次调用最多 **4 张 / 8 MiB**（部署的 `attachments.imageLimits` 只会收得更紧），超出的 part 保留元数据并标 `imagesOmitted: "cap"`。桌面端本地粘贴的旧式 `data` 附件没有 `contentId`，协议上取不到字节，始终只回元数据。被截断时 `truncated` + `truncationReason` 一定说明：`limit` 表示你设的条数到了，提高 `limit` 即可；`aggregate-bytes` 表示单次回答达到了**输出大小上限**——与 `limit` 无关，提高 `limit` 只会多付往返、仍停在同一预算。**被挡下的更旧消息用 `messagesResumeCursor` 续读**：把本次返回的 `messagesResumeCursor` 原样传给下一次调用的 `messagesResumeCursor` 参数即可从停点继续（`limit` 此时约束的是**从停点起**本次最多返回多少条），长历史分几次回答读完。停点不可命名时**没有**这个令牌（`truncated` 仍为 `true`，**缺失本身不代表历史已到底**；补救按 `truncationReason` 分：`limit` 可以提高 `limit`，`aggregate-bytes` 不行——被挡住的旧消息在这一回答里拿不到，详见[错误与限制](#错误与限制)）。两种令牌：`cursor:<peer position>`（整窗读完后的 peer 分页位置）与 `after:<messageId>`（停在窗内，续读从最新端扫到该消息、返回它更旧的那些）。不是本工具发出的令牌会被**本地拒绝**（不转发给桌面端——桌面端会静默回退到最新页）；`after:` 锚点在历史里找不到则**报错**，不会返回空结果。 |
 | `cherry_events` | 读取该会话缓冲区内比 `cursor` 更新的事件，并在投递后 ack。返回 `{events, nextCursor}`；把 `nextCursor` 作为下次的 `cursor` 传回即可续读。 |
@@ -223,8 +224,8 @@ subagent:
 启用范围面板，以及经
 `/cherry-remote/api/events` SSE 推送的实时状态。
 
-15 个工具**按工作区**决定是否出现，机制是**隐藏而非拒绝**（不在范围的会话里不进工具表，省上下文）。
-第 16 个 `cherry_subagent` 的存在条件更严：实验开关打开、配置可用、宿主提供了子智能体服务，
+16 个工具**按工作区**决定是否出现，机制是**隐藏而非拒绝**（不在范围的会话里不进工具表，省上下文）。
+第 17 个 `cherry_subagent` 的存在条件更严：实验开关打开、配置可用、宿主提供了子智能体服务，
 **且该服务能承载这个工具**——缺 `startActivation`，或在装了启用范围门时缺 `tools.resolve`，
 都按 fail-closed 不注册，状态里会写明是哪一个（`ready-without-tool` 的 `problem`）。
 
@@ -233,8 +234,8 @@ subagent:
 - **`全局`**：所有工作区都可见，面板勾选不参与判定。
 - **保存即时生效**：下一次模型步骤的步骤级判定直接读新文档，**下一轮**即生效，无需重启或新建会话。
 - **范围只管工具**：设置页与 `/cherry-remote/api` 不受范围影响，被排除的工作区也能自救。
-- **不假装**：宿主能力 `pending` / `unsupported` 时面板如实说明，这 15 个工具都**不注册**（fail-closed）。
-  第 16 个 `cherry_subagent` 是唯一例外——它由子智能体子系统按自己的开关注册，所以不会因为 scope
+- **不假装**：宿主能力 `pending` / `unsupported` 时面板如实说明，这 16 个工具都**不注册**（fail-closed）。
+  第 17 个 `cherry_subagent` 是唯一例外——它由子智能体子系统按自己的开关注册，所以不会因为 scope
   降级而消失；但它带一个**每步判定**的可见性条件，因此也不会因为降级就变成对所有工作区可见。
 
 开发时可单独跑 `npm run dev:ui`，前提是宿主已在 `http://127.0.0.1:23023` 运行；

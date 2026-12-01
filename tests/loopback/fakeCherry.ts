@@ -330,6 +330,8 @@ export interface FakeAgentOptions {
   subscriptionLimit?: number
   /** Scheduled tasks served by `agent.tasks.*` (#381). */
   tasks?: FakeTaskRecord[]
+  /** Models served by `agent.models.list` (#421). */
+  models?: FakeModelRecord[]
   /** Run history served by `agent.tasks.runs.*` (#381). */
   taskRuns?: FakeTaskRunRecord[]
   /**
@@ -338,6 +340,17 @@ export interface FakeAgentOptions {
    * method — that absence is what the real server emits (#381, #383).
    */
   withoutTaskMethods?: boolean
+  /**
+   * Make `agent.sessions.create` refuse the 2.2.5 `model` with
+   * `MODEL_UNAVAILABLE` (#421): `true` for every model, or a specific pair.
+   */
+  refuseModel?: boolean | { modelId: string; providerId: string }
+  /**
+   * Answer every `agent.models.list` with JSON-RPC `-32601` / `Method not
+   * found` and NO `data`, like a desktop older than 2.2.5 whose handler table
+   * has no such method (#421).
+   */
+  withoutModelMethods?: boolean
   /**
    * Prepared-lease window in ms (default `remoteLimits.checkpointMs` = 300_000).
    * Test ⑧/⑩ inject a small value so an expired lease needs no real wait.
@@ -729,6 +742,16 @@ export type FakeInteractionView = Record<string, unknown>
  * One agent as `agent.agents.list` serves it. `model` mirrors the protocol's
  * nullable model summary, so a fixture can pin the null case too.
  */
+/** One selectable model, as `agent.models.list` reports it (#421). */
+export interface FakeModelRecord {
+  modelId: string
+  providerId: string
+  name: string
+  providerName?: string
+  /** When set, the model is only served to this agent. */
+  agentId?: string
+}
+
 export interface FakeAgentRecord {
   agentId: string
   name: string
@@ -2889,6 +2912,7 @@ export class FakeCherry {
       case 'agent.tasks.get':
       case 'agent.tasks.runs.list':
       case 'agent.tasks.runs.get':
+      case 'agent.models.list':
         return await this.#handleRead(method, params)
       case 'agent.sessions.create':
       case 'agent.messages.send':
@@ -3761,6 +3785,38 @@ export class FakeCherry {
       )
       return this.#page(method, items.map((task) => this.#taskSummary(task)), params)
     }
+    if (method === 'agent.models.list') {
+      // A desktop older than 2.2.5 never REGISTERED the method, so its server
+      // answers `-32601` with no `data` — the same shape `agent.tasks.*` has.
+      if (this.#agent().withoutModelMethods === true) throw new FakeMethodNotFoundError(method)
+      const agentId = params['agentId'] as string | undefined
+      // The real server treats `search` as space-split AND terms (2.2.6's
+      // `agentQueries.ts`), modelled so a term can be exercised end to end.
+      const terms = String(params['search'] ?? '')
+        .split(/\s+/)
+        .filter((term) => term.length > 0)
+        .map((term) => term.toLowerCase())
+      const items = (this.#agent().models ?? []).filter(
+        (model) =>
+          (agentId === undefined || model.agentId === undefined || model.agentId === agentId) &&
+          terms.every((term) =>
+            [model.name, model.modelId, model.providerName ?? '', model.providerId]
+              .join(' ')
+              .toLowerCase()
+              .includes(term),
+          ),
+      )
+      return this.#page(
+        method,
+        items.map((model) => ({
+          modelId: model.modelId,
+          providerId: model.providerId,
+          name: model.name,
+          ...(model.providerName === undefined ? {} : { providerName: model.providerName }),
+        })),
+        params,
+      )
+    }
     if (method === 'agent.tasks.get') {
       const task = this.#requireTask(String(params['taskId'] ?? ''))
       return { task: this.#taskDetail(task) }
@@ -4275,6 +4331,26 @@ export class FakeCherry {
    */
   #runSessionCreate(params: Record<string, unknown>): Record<string, unknown> {
     const agentId = params['agentId'] as string
+    // The 2.2.5 arm (#421): a `model` the peer cannot serve answers
+    // `MODEL_UNAVAILABLE` with the ids attached, and a peer that never
+    // REGISTERED the key would reject it as a strict-object violation — the
+    // fake models only the first, because the client refuses before sending.
+    const model = params['model'] as { modelId?: string; providerId?: string } | undefined
+    const refuseModel = this.#agent().refuseModel
+    if (model !== undefined && refuseModel !== undefined) {
+      const requested = refuseModel
+      if (
+        requested === true ||
+        (requested !== false &&
+          requested.modelId === model.modelId &&
+          requested.providerId === model.providerId)
+      ) {
+        throw new FakeRpcError({
+          reason: 'MODEL_UNAVAILABLE',
+          message: `Model ${String(model.providerId)}/${String(model.modelId)} is not available`,
+        })
+      }
+    }
     const workspaceId =
       typeof params['workspaceId'] === 'string'
         ? (params['workspaceId'] as string)
@@ -4301,6 +4377,10 @@ export class FakeCherry {
       workspaceKind: systemWorkspace ? 'system' : 'registered',
       title: (params['title'] as string | undefined) ?? 'New chat',
       historyRevision: '1',
+      // Kept ONLY in the fixture: `agent.sessions.get` does not report a model,
+      // so a test reads it from `commandCallsFor` or from here, never from a
+      // protocol answer that would not carry it.
+      ...(model === undefined ? {} : { model }),
     })
     return {
       commandId: params['commandId'],

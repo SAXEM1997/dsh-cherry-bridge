@@ -763,9 +763,9 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       await applyAssembly(ctx as never, { dataDir, subagent: SUBAGENT })
       const names = ctx.tools.definitions.map((definition) => definition.name)
       expect(names).toContain('cherry_subagent')
-      // Registered BESIDE the fifteen, not instead of one: the assembly's own
+      // Registered BESIDE the sixteen, not instead of one: the assembly's own
       // registration is untouched by the experiment.
-      expect(names).toHaveLength(16)
+      expect(names).toHaveLength(17)
       rmSync(dataDir, { recursive: true, force: true })
     })
 
@@ -791,7 +791,7 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       await applyAssembly(ctx as never, { dataDir, subagent: { ...SUBAGENT, enabled: false } })
       const names = ctx.tools.definitions.map((definition) => definition.name)
       expect(names).not.toContain('cherry_subagent')
-      expect(names).toHaveLength(15)
+      expect(names).toHaveLength(16)
       rmSync(dataDir, { recursive: true, force: true })
     })
 
@@ -810,7 +810,7 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       const body = JSON.parse(response.body) as { host: { reason: string; capable: boolean } }
       expect(body.host.capable).toBe(true)
       expect(body.host.reason).toContain('when')
-      // Every one of the fifteen is registered WITH the shared condition; a
+      // Every one of the sixteen is registered WITH the shared condition; a
       // single unconditional registration would be visible in every workspace.
       expect([...ctx.tools.registerOptions.keys()].sort()).toEqual([...CHERRY_TOOL_NAMES].sort())
       for (const options of ctx.tools.registerOptions.values()) {
@@ -976,7 +976,7 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
     return line
   }
 
-  it('③a registers the full 15-tool family on first apply', async () => {
+  it('③a registers the full 16-tool family on first apply', async () => {
     const index = await import('../../src/index.js')
     const dataDir = await mkdtemp(join(tmpdir(), 'cherry-assembly-'))
     dirs.push(dataDir)
@@ -988,6 +988,7 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       'cherry_devices',
       'cherry_agents',
       'cherry_workspaces',
+      'cherry_models',
       'cherry_sessions',
       'cherry_read',
       'cherry_events',
@@ -1001,7 +1002,7 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       'cherry_pair',
       'cherry_unpair',
     ])
-    expect(ctx.tools.registerCalls).toBe(15)
+    expect(ctx.tools.registerCalls).toBe(16)
 
     // `apply` starts the identity load and returns; the test owns the async
     // work it triggered, so it settles it before the data dir goes away.
@@ -1023,8 +1024,8 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
     await applyAssembly(ctx as never, { dataDir })
 
     const names = ctx.tools.definitions.map((definition) => definition.name)
-    expect(names).toHaveLength(15)
-    expect(new Set(names).size).toBe(15)
+    expect(names).toHaveLength(16)
+    expect(new Set(names).size).toBe(16)
     // The second pass REBOUND the names rather than merely adding to them: none
     // of the first pass's definition objects survives.
     expect(ctx.tools.definitions.some((definition) => firstPass.includes(definition))).toBe(false)

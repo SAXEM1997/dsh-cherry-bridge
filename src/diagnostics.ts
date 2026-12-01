@@ -208,6 +208,16 @@ export interface DiagnosticsDevice {
    * answers "does this desktop speak paged summaries?" without a packet capture.
    */
   messageSummaries?: number
+  /**
+   * The peer's hello-advertised `agentSessionModelSelection` (issue #421) — the
+   * capability that decides whether a session may be created with a model.
+   *
+   * Its own field, with the same present-only-when-a-LIVE-connection-reported-
+   * it rule as `messageSummaries`: ABSENT means "not advertised **or** not
+   * connected", never "false". A `curl` against the diagnostics endpoint while
+   * the device is connected is what answers "can this desktop take a model?".
+   */
+  modelSelection?: boolean
 }
 
 /** One session's LOCAL subscription bookkeeping. */
@@ -532,6 +542,7 @@ export function sanitizeDevice(
           // Own field, own whitelist entry: a single number copied out of the
           // hello, never the reply itself.
           ...(limits.messageSummaries === undefined ? {} : { messageSummaries: limits.messageSummaries }),
+          ...(limits.modelSelection === undefined ? {} : { modelSelection: limits.modelSelection }),
         }),
   }
 }
@@ -555,7 +566,17 @@ function projectDevice(raw: unknown): DiagnosticsDevice {
         : digestIdentity(desktopIdentity),
     ...projectLimits(value['limits']),
     ...projectMessageSummaries(value['messageSummaries']),
+    ...projectModelSelection(value['modelSelection']),
   }
+}
+
+/**
+ * Re-projects the model-selection bit. Only the literal `true` survives: the
+ * report may only ever AMPLIFY what the peer's hello said, so a truthy
+ * non-boolean is reported as absent rather than as a capability.
+ */
+function projectModelSelection(raw: unknown): { modelSelection?: boolean } {
+  return raw === true ? { modelSelection: true } : {}
 }
 
 /**
@@ -903,4 +924,5 @@ export const DIAGNOSTICS_DEVICE_KEYS: readonly string[] = [
   'desktopIdentity',
   'limits',
   'messageSummaries',
+  'modelSelection',
 ]
