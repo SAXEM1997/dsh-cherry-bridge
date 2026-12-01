@@ -843,11 +843,15 @@ describe('⑤ the pinned protocol versions', () => {
     const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>
     }
-    // 0.8.0 is the first protocol that DECLARES the five `agent.tasks.*`
+    // 0.10.0 is the first protocol that DECLARES session-level model
+    // selection (#421): `agent.models.list`, the optional `model` on both
+    // `agent.sessions.create` branches, the `agentSessionModelSelection` hello
+    // bit and `MODEL_UNAVAILABLE`. 0.8.0 declared the five `agent.tasks.*`
     // methods (#381). The transport stays at 0.2.5 on purpose: 0.2.6 differs
-    // only in its licence header, and this package never speaks a frame 0.2.5
-    // cannot (verified byte-identical `dist`).
-    expect(manifest.dependencies?.['@cherrystudio/remote-protocol']).toBe('0.8.0')
+    // only in its licence header and 0.2.8 only in `LICENSE` + `package.json`,
+    // so `dist` is byte-identical and this package never speaks a frame 0.2.5
+    // cannot.
+    expect(manifest.dependencies?.['@cherrystudio/remote-protocol']).toBe('0.10.0')
     expect(manifest.dependencies?.['@cherrystudio/remote-transport']).toBe('0.2.5')
     for (const name of ['@cherrystudio/remote-protocol', '@cherrystudio/remote-transport']) {
       const declared = manifest.dependencies![name]!
@@ -934,7 +938,7 @@ describe('⑤ the pinned protocol versions', () => {
 
   it('the INSTALLED packages really are those versions (the pin is not aspirational)', async () => {
     for (const [name, version] of [
-      ['@cherrystudio/remote-protocol', '0.8.0'],
+      ['@cherrystudio/remote-protocol', '0.10.0'],
       ['@cherrystudio/remote-transport', '0.2.5'],
     ] as const) {
       const manifest = JSON.parse(

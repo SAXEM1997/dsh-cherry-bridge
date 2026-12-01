@@ -85,6 +85,10 @@ describe('F2-6c: the device whitelist describes the shape sanitizeDevice really 
       pageItems: 100,
       inFlightRequests: 8,
       messageSummaries: 1,
+      // Both capability fields must appear in the projection (and therefore in
+      // the whitelist beside them): a capability the report can carry but the
+      // list omits is the same defect the `limits` line below was.
+      modelSelection: true,
     })
 
     // The whitelist is a statement about what MAY appear. A field the projection

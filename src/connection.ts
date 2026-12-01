@@ -79,6 +79,18 @@ export interface EffectiveLimits {
    * receive four upload RPCs it will refuse.
    */
   uploads?: number
+  /**
+   * The peer's hello-advertised `agentSessionModelSelection` (issue #421),
+   * stored beside the limits for the same reason: absent through desktop
+   * 2.2.3, `true` from 2.2.5 on.
+   *
+   * A BOOLEAN, and ABSENT, never defaulted to `false` — the same rule as the
+   * version bits. `sessions.create` is a STRICT object, so sending `model` to
+   * a peer that never advertised this is a protocol violation rather than a
+   * harmless extra key; "absent" therefore has to stay distinguishable from
+   * "advertised false" so the refusal can name the right cause.
+   */
+  modelSelection?: boolean
 }
 
 /**
@@ -730,6 +742,8 @@ interface HelloResult {
   connectionEndpointsVersion?: number
   /** The upload capability (issue #306), when advertised. */
   agentUploadsVersion?: number
+  /** The session-model-selection capability (issue #421), when advertised. */
+  agentSessionModelSelection?: boolean
 }
 
 interface AuthResult {
@@ -1955,6 +1969,10 @@ export class DeviceConnection {
       ...(typeof hello.agentUploadsVersion === 'number'
         ? { uploads: hello.agentUploadsVersion }
         : {}),
+      // A boolean bit, so the narrowing is `=== true`: a peer that sent
+      // anything else did not advertise the capability, and treating a truthy
+      // string as "yes" would attach a `model` key to a strict-object request.
+      ...(hello.agentSessionModelSelection === true ? { modelSelection: true } : {}),
     }
 
     // Size the admission window from the peer's OWN concurrency budget now that
