@@ -11,6 +11,7 @@ import type { DiagnosticsError, DiagnosticsStats, SubscriptionStat } from './dia
 import type { ScopeDoc, ToolScopeState } from './toolScope.js'
 import { resolveSubagentConfig, sameSubagentResolution } from './subagent.js'
 import type { SubagentConfigResolution } from './subagent.js'
+import type { SubagentModelsOutcome } from './tools.js'
 import type { SubagentConfigDocument, StoredSubagentConfig } from './subagentConfigStore.js'
 import type { SubagentSubsystemStatus } from './subagentHost.js'
 import type { SubagentTargetsListing, SubagentTargetsOutcome } from './tools.js'
@@ -241,6 +242,13 @@ export interface CherryHttpDeps {
      * would be a function on the previous assembly.
      */
     targets(device: string, agentId?: string): Promise<SubagentTargetsOutcome>
+    /**
+     * The device's models for the delegation picker (#426) — behind
+     * `GET /subagent/models`. Separate from {@link targets} because the two
+     * answer different questions about different faces, and one seam returning a
+     * union of both would make every caller discriminate twice.
+     */
+    models(device: string, agentId: string): Promise<SubagentModelsOutcome>
   }
   /**
    * `pairWithPayload`, as the assembly exposes it. The HTTP face calls it for
@@ -1171,6 +1179,11 @@ async function handleRequest(req: HttpRequestLike, res: HttpResponseLike, route:
       if (method === 'GET') return await subagentTargets(match.query, res, route)
     }
 
+    // #426: the delegation picker's models. Same family, same 200-always rule.
+    if (first === 'subagent' && second === 'models' && match.segments.length === 2) {
+      if (method === 'GET') return await subagentModels(match.query, res, route)
+    }
+
     writeError(res, 404, 'not-found', 'unknown route')
   } catch (error) {
     // Defense in depth: the routes below handle their own failures, so reaching
@@ -1404,6 +1417,59 @@ function subagentBody(
     // flag a fact rather than a default.
     pendingRestart: running !== undefined && !sameSubagentResolution(resolveSubagentConfig(document), running),
   }
+}
+
+/**
+ * `GET /cherry-remote/api/subagent/models?device=<selector>&agentId=<id>` (#426).
+ *
+ * EVERY ANSWER IS `200` for the same reason {@link subagentTargets} is: an
+ * offline device, an ambiguous selector or a desktop too old to choose a model
+ * are all "fill this in another way", never "the plugin is broken". An OLD
+ * desktop is the third kind — `{unsupported}` — because the page must keep
+ * showing the value the operator saved while saying it cannot be picked here.
+ *
+ * TWO 400s: no `device` (nothing to ask about) and no `agentId` (a model list
+ * belongs to an agent, and answering for none would answer about nothing).
+ */
+async function subagentModels(
+  query: URLSearchParams,
+  res: HttpResponseLike,
+  route: RouteContext,
+): Promise<void> {
+  const deps = route.deps.subagent
+  if (deps === undefined) {
+    writeError(res, 404, 'not-found', 'this assembly wires no subagent document')
+    return
+  }
+  const device = query.get('device') ?? ''
+  if (device === '') {
+    writeError(res, 400, 'invalid-request', 'a `device` query parameter is required')
+    return
+  }
+  const agentId = query.get('agentId') ?? ''
+  if (agentId === '') {
+    writeError(res, 400, 'invalid-request', 'an `agentId` query parameter is required')
+    return
+  }
+  let outcome: SubagentModelsOutcome
+  try {
+    outcome = await deps.models(device, agentId)
+  } catch (error) {
+    writeJson(res, 200, { problem: wireProblem(error) })
+    return
+  }
+  if ('kind' in outcome && outcome.kind === 'models') {
+    writeJson(res, 200, {
+      models: outcome.models,
+      ...(outcome.truncated === true ? { truncated: true } : {}),
+    })
+    return
+  }
+  if ('kind' in outcome && outcome.kind === 'unsupported') {
+    writeJson(res, 200, { unsupported: 'model-selection-unsupported' })
+    return
+  }
+  writeJson(res, 200, { problem: deviceProblem(outcome) })
 }
 
 /**

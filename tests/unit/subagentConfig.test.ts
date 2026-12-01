@@ -406,3 +406,50 @@ describe('resolution: routes are the delegation target table (SUB-10..14)', () =
     expect(resolved.problems).toEqual([{ code: 'not-array', field: 'routes', received: 'string' }])
   })
 })
+
+describe('resolution: `defaultModel` — one pair or nothing (#426)', () => {
+  const withModel = (defaultModel: unknown) => ({
+    enabled: true,
+    device: 'desk-1',
+    agentId: 'agent-7',
+    workspaceId: 'ws-1',
+    defaultModel,
+  })
+
+  it('carries a complete pair through to the resolved config', () => {
+    const resolved = resolveSubagentConfig(withModel({ modelId: 'glm-5.3', providerId: 'p-1' }))
+    expect(resolved.kind).toBe('ready')
+    if (resolved.kind !== 'ready') return
+    expect(resolved.config.defaultModel).toEqual({ modelId: 'glm-5.3', providerId: 'p-1' })
+  })
+
+  it('omits the field when the operator configured none', () => {
+    const resolved = resolveSubagentConfig(COMPLETE)
+    if (resolved.kind !== 'ready') throw new Error('expected ready')
+    // ABSENT, not `undefined`-valued: `sameSubagentResolution` compares JSON, and
+    // a key that appears with `undefined` would compare as a different decision.
+    expect(resolved.config).not.toHaveProperty('defaultModel')
+  })
+
+  it('refuses half a pair by name, on either side', () => {
+    for (const half of [{ modelId: 'glm-5.3' }, { providerId: 'p-1' }]) {
+      const resolved = resolveSubagentConfig(withModel(half))
+      expect(resolved.kind).toBe('invalid')
+      if (resolved.kind !== 'invalid') continue
+      expect(resolved.problems.map((problem) => problem.code)).toContain('model-pair-incomplete')
+      expect(resolved.problems.find((problem) => problem.code === 'model-pair-incomplete')?.field).toBe(
+        'defaultModel',
+      )
+    }
+  })
+
+  it('refuses a non-object, an empty id and a non-string id', () => {
+    const codes = (value: unknown): string[] => {
+      const resolved = resolveSubagentConfig(withModel(value))
+      return resolved.kind === 'invalid' ? resolved.problems.map((problem) => problem.code) : []
+    }
+    expect(codes('glm-5.3')).toContain('not-object')
+    expect(codes({ modelId: '', providerId: 'p-1' })).toContain('empty')
+    expect(codes({ modelId: 7, providerId: 'p-1' })).toContain('not-string')
+  })
+})

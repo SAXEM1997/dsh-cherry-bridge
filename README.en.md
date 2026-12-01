@@ -189,6 +189,16 @@ and need the config file. `cwdMode` accepts **only `isolated`**:
 plugin can neither provide nor verify, so `shared` is refused with a sentence
 saying why.
 
+The settings page also has a **delegation default model** picker: with one
+selected, a delegation creates its Cherry session with that model. A desktop that
+cannot choose a model per session (2.2.3 and older — no
+`agentSessionModelSelection` in hello) **skips it**: no `model` is sent, the
+delegation still runs on the desktop's own default, and the page plus one warn
+log say so. The saved value is kept and takes effect on a desktop that supports
+it. Candidates come from `GET /cherry-remote/api/subagent/models`; a saved model
+the list no longer offers is flagged, never rewritten. The default applies to
+delegations only — `cherry_create` still takes explicit parameters.
+
 Known limits:
 
 - **One-shot**: no follow-up messages, no cold recovery, no structured output, no

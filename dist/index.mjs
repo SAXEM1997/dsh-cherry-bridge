@@ -6548,6 +6548,43 @@ function optionalText(raw, key, problems, path = key) {
 	}
 	return trimmed;
 }
+/**
+* Read the optional `defaultModel` pair (#426).
+*
+* A PAIR or nothing: `{modelId}` alone would resolve to a config the runner
+* cannot send and the page cannot show honestly, so the missing half is a
+* problem by name rather than a silently dropped field.
+*/
+function defaultModelOf(raw, problems) {
+	const value = raw["defaultModel"];
+	if (value === void 0) return void 0;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		problems.push({
+			code: "not-object",
+			field: "defaultModel",
+			received: shapeName(value)
+		});
+		return;
+	}
+	const pair = value;
+	const modelId = optionalText(pair, "modelId", problems, "defaultModel.modelId");
+	const providerId = optionalText(pair, "providerId", problems, "defaultModel.providerId");
+	if (modelId === void 0 || providerId === void 0) {
+		if (modelId === void 0 && pair["modelId"] === void 0 && providerId !== void 0) problems.push({
+			code: "model-pair-incomplete",
+			field: "defaultModel"
+		});
+		else if (providerId === void 0 && pair["providerId"] === void 0 && modelId !== void 0) problems.push({
+			code: "model-pair-incomplete",
+			field: "defaultModel"
+		});
+		return;
+	}
+	return {
+		modelId,
+		providerId
+	};
+}
 /** Read one optional integer in a closed range, recording a problem when it is unusable. */
 function optionalInteger(raw, key, problems, range) {
 	const value = raw[key];
@@ -6714,6 +6751,7 @@ function resolveSubagentConfig(raw) {
 		max: Number.MAX_SAFE_INTEGER
 	});
 	const routes = routesOf(record, problems);
+	const defaultModel = defaultModelOf(record, problems);
 	if (device === void 0 && record["device"] === void 0) problems.push({
 		code: "missing",
 		field: "device"
@@ -6749,7 +6787,8 @@ function resolveSubagentConfig(raw) {
 			routes,
 			timeoutMs: timeoutMs ?? 18e5,
 			maxInteractionAbandons: maxInteractionAbandons ?? 8,
-			revision: revision ?? 0
+			revision: revision ?? 0,
+			...defaultModel === void 0 ? {} : { defaultModel }
 		}
 	};
 }
@@ -7038,6 +7077,15 @@ const PAGE_ITEMS_FALLBACK = 100;
 const MESSAGE_SUMMARIES_PAGE_ITEMS = PAGE_ITEMS_FALLBACK;
 /** The largest MESSAGE aggregate a caller may ask for; the per-page clamp still applies. */
 const MAX_AGGREGATE_LIMIT = 1e3;
+/**
+* How many models the settings page's picker asks for (#426).
+*
+* A dropdown shows a shortlist; asking for the whole catalogue would page a
+* list a human cannot scan, and the page still offers manual entry for the rest.
+* Deliberately NOT `MAX_AGGREGATE_LIMIT`: the picker's bound is about what fits
+* on a screen, not about the protocol's ceiling.
+*/
+const SUBAGENT_MODEL_PICKER_PAGE = 100;
 /**
 * The aggregate `limit` bound as TEXT, for the five parameter descriptions.
 *
@@ -8420,6 +8468,13 @@ var CherryToolEngine = class {
 	*/
 	#tasksUnsupported = /* @__PURE__ */ new WeakSet();
 	/**
+	* Connections already told that their operator's `defaultModel` cannot be
+	* honoured (#426). ONE warn per connection: a delegation loop would otherwise
+	* repeat the same sentence on every run, and the fact cannot change while the
+	* connection lives.
+	*/
+	#modelSkipWarned = /* @__PURE__ */ new WeakSet();
+	/**
 	* The `maxBytes` one `agent.content.read` slice asks for
 	* ({@link CONTENT_READ_MAX_BYTES} in production; injectable so a test can
 	* reach a walk's second slice, see `CherryToolEngineOptions`).
@@ -8730,6 +8785,32 @@ var CherryToolEngine = class {
 			reason: agentPage.truncationReason ?? "safety-bound"
 		};
 		return listing;
+	}
+	/**
+	* The models a delegation may name on one device (#426) — the settings page's
+	* picker source, and NOT a second `cherry_models`: it takes one page, because a
+	* dropdown cannot use more, and it answers `unsupported` as a KIND so the page
+	* can show a note instead of an error.
+	*/
+	async listModels(device, agentId) {
+		const quarantined = this.#quarantineVerdict();
+		if (quarantined !== void 0) return quarantined;
+		const resolved = await this.#resolve(device);
+		if (this.#isVerdict(resolved)) return resolved;
+		const { connection } = resolved;
+		if (connection.limits.modelSelection !== true) return { kind: "unsupported" };
+		const page = await this.#aggregate(connection, "agent.models.list", { agentId }, (result) => ({
+			...arrayOf(result["items"]),
+			nextCursor: result["nextCursor"]
+		}), {
+			limit: MAX_AGGREGATE_LIMIT,
+			maxPerPage: SUBAGENT_MODEL_PICKER_PAGE
+		});
+		return {
+			kind: "models",
+			models: projectModelOptions(page.items),
+			...page.truncated ? { truncated: true } : {}
+		};
 	}
 	/**
 	* The `{ notFound: true }` member of a store resolution as the tool-face
@@ -10885,11 +10966,17 @@ var CherryToolEngine = class {
 		if (resolved.link === void 0) throw new Error(`cherry subagent: the target device is unavailable (${String(resolved.verdict.error)})`);
 		const { connection, record } = resolved.link;
 		const title = input.label ?? input.text.trim().slice(0, 60).trim();
+		const sendsModel = input.defaultModel !== void 0 && connection.limits.modelSelection === true;
+		if (input.defaultModel !== void 0 && !sendsModel && !this.#modelSkipWarned.has(connection)) {
+			this.#modelSkipWarned.add(connection);
+			console.warn("[cherry-remote] 委派默认模型未生效：此桌面不支持会话级模型选择（需要 Cherry Studio 2.2.5+），委派使用桌面默认模型");
+		}
 		const created = await this.#command(connection, "agent.sessions.create", {
 			commandId: randomUUID(),
 			agentId: input.target.agentId,
 			..."workspaceId" in workspace ? { workspaceId: workspace.workspaceId } : { workspace: { kind: "system" } },
-			...title === void 0 ? {} : { title }
+			...title === void 0 ? {} : { title },
+			...sendsModel ? { model: input.defaultModel } : {}
 		});
 		const sessionId = optionalString(created["sessionId"]);
 		if (sessionId === void 0) throw new Error(`cherry subagent: the peer created no session (${String(created["error"] ?? "no sessionId in the receipt")})`);
@@ -12965,6 +13052,23 @@ function arrayOf(value) {
 * KEPT and reported nameless — the page falls back to the id, which is exactly
 * what an operator would have typed by hand.
 */
+function projectModelOptions(items) {
+	const rows = [];
+	for (const item of items) {
+		const modelId = optionalString(item["modelId"]);
+		const providerId = optionalString(item["providerId"]);
+		if (modelId === void 0 || providerId === void 0) continue;
+		const name = optionalString(item["name"]);
+		const providerName = optionalString(item["providerName"]);
+		rows.push({
+			modelId,
+			providerId,
+			...name === void 0 ? {} : { name },
+			...providerName === void 0 ? {} : { providerName }
+		});
+	}
+	return rows;
+}
 function projectTargetAgents(items) {
 	const rows = [];
 	for (const item of items) {
@@ -14887,6 +14991,9 @@ async function handleRequest(req, res, route) {
 		if (first === "subagent" && second === "targets" && match.segments.length === 2) {
 			if (method === "GET") return await subagentTargets(match.query, res, route);
 		}
+		if (first === "subagent" && second === "models" && match.segments.length === 2) {
+			if (method === "GET") return await subagentModels(match.query, res, route);
+		}
 		writeError(res, 404, "not-found", "unknown route");
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -15071,6 +15178,54 @@ function subagentBody(deps, stored) {
 		status: deps.status(),
 		pendingRestart: running !== void 0 && !sameSubagentResolution(resolveSubagentConfig(document), running)
 	};
+}
+/**
+* `GET /cherry-remote/api/subagent/models?device=<selector>&agentId=<id>` (#426).
+*
+* EVERY ANSWER IS `200` for the same reason {@link subagentTargets} is: an
+* offline device, an ambiguous selector or a desktop too old to choose a model
+* are all "fill this in another way", never "the plugin is broken". An OLD
+* desktop is the third kind — `{unsupported}` — because the page must keep
+* showing the value the operator saved while saying it cannot be picked here.
+*
+* TWO 400s: no `device` (nothing to ask about) and no `agentId` (a model list
+* belongs to an agent, and answering for none would answer about nothing).
+*/
+async function subagentModels(query, res, route) {
+	const deps = route.deps.subagent;
+	if (deps === void 0) {
+		writeError(res, 404, "not-found", "this assembly wires no subagent document");
+		return;
+	}
+	const device = query.get("device") ?? "";
+	if (device === "") {
+		writeError(res, 400, "invalid-request", "a `device` query parameter is required");
+		return;
+	}
+	const agentId = query.get("agentId") ?? "";
+	if (agentId === "") {
+		writeError(res, 400, "invalid-request", "an `agentId` query parameter is required");
+		return;
+	}
+	let outcome;
+	try {
+		outcome = await deps.models(device, agentId);
+	} catch (error) {
+		writeJson(res, 200, { problem: wireProblem(error) });
+		return;
+	}
+	if ("kind" in outcome && outcome.kind === "models") {
+		writeJson(res, 200, {
+			models: outcome.models,
+			...outcome.truncated === true ? { truncated: true } : {}
+		});
+		return;
+	}
+	if ("kind" in outcome && outcome.kind === "unsupported") {
+		writeJson(res, 200, { unsupported: "model-selection-unsupported" });
+		return;
+	}
+	writeJson(res, 200, { problem: deviceProblem(outcome) });
 }
 /**
 * `PUT /cherry-remote/api/subagent`: read-modify-write, locked on the document's
@@ -16099,6 +16254,16 @@ function assemblyDeps(ctx) {
 				const engine = state.engine;
 				if (engine === void 0) throw new Error("cherry-remote: the candidate seam is not wired yet");
 				return engine.listTargets(device, agentId);
+			},
+			/**
+			* The picker seam behind `GET /subagent/models` (#426). Lazily resolved for
+			* the same reason {@link targets} is, and a throw here is the same wiring
+			* fault rather than a state a served request can reach.
+			*/
+			models: (device, agentId) => {
+				const engine = state.engine;
+				if (engine === void 0) throw new Error("cherry-remote: the candidate seam is not wired yet");
+				return engine.listModels(device, agentId);
 			}
 		},
 		/**
@@ -16256,7 +16421,8 @@ function apply(ctx, config = {}) {
 				text: input.text,
 				timeoutMs: resolved.timeoutMs,
 				maxInteractionAbandons: resolved.maxInteractionAbandons,
-				signal: input.signal
+				signal: input.signal,
+				...resolved.defaultModel === void 0 ? {} : { defaultModel: resolved.defaultModel }
 			});
 		}
 	});

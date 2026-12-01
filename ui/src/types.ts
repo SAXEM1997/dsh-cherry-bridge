@@ -360,6 +360,7 @@ export type SubagentProblem =
         | 'route-cwd-prefix-root'
         | 'route-cwd-prefix-relative'
         | 'cwd-mode-unimplemented'
+        | 'model-pair-incomplete'
       readonly field: string
     }
   | {
@@ -437,6 +438,8 @@ export interface SubagentConfig {
   routes?: readonly CherrySubagentRoute[]
   timeoutMs?: number
   maxInteractionAbandons?: number
+  /** The model a delegation creates its session with (#426): both halves or neither. */
+  defaultModel?: { modelId: string; providerId: string }
   revision?: number
 }
 
@@ -502,6 +505,24 @@ export interface SubagentTargetsListing {
  */
 export type SubagentTargetsResponse = SubagentTargetsListing | { problem: TargetProblem }
 
+/** One picker row — `GET /subagent/models`'s `models[]` entry (#426). */
+export interface SubagentModelOption {
+  modelId: string
+  providerId: string
+  name?: string
+  providerName?: string
+}
+
+/**
+ * `GET /subagent/models` (#426): candidates, "this desktop cannot choose", or a
+ * device problem. `unsupported` is a KIND, not a problem: an old desktop is not a
+ * broken request, and the page renders a note while keeping the saved value.
+ */
+export type SubagentModelsResponse =
+  | { models: readonly SubagentModelOption[]; truncated?: boolean }
+  | { unsupported: string }
+  | { problem: TargetProblem }
+
 /** The panel's HTTP seam: the default is the same-origin client, tests inject a stub. */
 export interface SubagentClient {
   get(): Promise<SubagentResponse>
@@ -511,4 +532,6 @@ export interface SubagentClient {
    * workspace half; without it the page is asking only "which agents exist here".
    */
   targets(device: string, agentId?: string): Promise<SubagentTargetsResponse>
+  /** The delegation picker's model source (#426). */
+  models(device: string, agentId: string): Promise<SubagentModelsResponse>
 }

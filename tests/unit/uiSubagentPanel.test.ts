@@ -118,6 +118,10 @@ function stubClient(
       targetCalls.push([device, agentId])
       return targets(device, agentId)
     },
+    // The panel only asks once the device and agent are both chosen; a case that
+    // cares about the picker passes its own client. An empty list is the
+    // quietest answer that still lets the panel render.
+    models: async () => ({ models: [] }),
     get: async () => answer,
     put: async (body) => {
       puts.push(body)
@@ -1067,5 +1071,100 @@ describe('⑩ #303 routes are edited as a table, not as raw JSON', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存子智能体配置' }))
     await waitFor(() => expect(client.puts).toHaveLength(1))
     expect(client.puts[0]!.routes).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// ⑪ #426: the delegation default model — visible, and written only when chosen
+// ---------------------------------------------------------------------------
+
+const MODELS = {
+  models: [
+    { modelId: 'm-1', providerId: 'p-1', name: 'Model One', providerName: 'Prov One' },
+    { modelId: 'm-2', providerId: 'p-2', name: 'Model Two' },
+  ],
+}
+
+const STORED_MODEL: SubagentResponse = {
+  ...READY,
+  subagent: { ...READY.subagent, defaultModel: { modelId: 'm-1', providerId: 'p-1' } },
+}
+
+describe('⑪ #426 the delegation default model', () => {
+  it('⑪a a chosen model reaches the save body, and the stored one is selected', async () => {
+    const client = stubClient(STORED_MODEL, undefined as never)
+    client.models = async () => MODELS
+    renderPanel(client, DEVICES)
+    const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
+    // The stored pair is what the form shows — not the blank default.
+    await waitFor(() => expect(select.value).toBe(JSON.stringify(['p-1', 'm-1'])))
+    fireEvent.change(select, { target: { value: JSON.stringify(['p-2', 'm-2']) } })
+    fireEvent.click(screen.getByRole('button', { name: '保存子智能体配置' }))
+    await waitFor(() => expect(client.puts).toHaveLength(1))
+    expect(client.puts[0]!.defaultModel).toEqual({ modelId: 'm-2', providerId: 'p-2' })
+  })
+
+  it('⑪b a desktop that cannot choose one is told, and the stored value is kept', async () => {
+    // Skipping is the design (a default is a convenience, not an instruction),
+    // but silently skipping is not: the operator must see that their choice is
+    // inert HERE, while the document keeps it for a desktop that can use it.
+    const client = stubClient(STORED_MODEL)
+    client.models = async () => ({ unsupported: 'model-selection-unsupported' })
+    renderPanel(client, DEVICES)
+    expect(
+      await screen.findByText(/此桌面不支持会话级模型选择/),
+    ).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: '保存子智能体配置' }))
+    await waitFor(() => expect(client.puts).toHaveLength(1))
+    expect(client.puts[0]!.defaultModel).toEqual({ modelId: 'm-1', providerId: 'p-1' })
+  })
+
+  it('⑪c a stored model the list no longer offers stays selectable and is flagged', async () => {
+    // Retiring a model, or switching device/agent, must not silently rewrite the
+    // document: the pair stays, and the page says why it is not in the list.
+    const client = stubClient({
+      ...READY,
+      subagent: { ...READY.subagent, defaultModel: { modelId: 'gone', providerId: 'p-9' } },
+    })
+    client.models = async () => MODELS
+    renderPanel(client, DEVICES)
+    const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
+    await waitFor(() => expect(select.value).toBe(JSON.stringify(['p-9', 'gone'])))
+    expect(await screen.findByText(/已保存的模型不在当前列表里/)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: '保存子智能体配置' }))
+    await waitFor(() => expect(client.puts).toHaveLength(1))
+    expect(client.puts[0]!.defaultModel).toEqual({ modelId: 'gone', providerId: 'p-9' })
+  })
+
+  it('⑪d choosing the blank option clears the field instead of leaving it alone', async () => {
+    // The trap `timeoutMs` and `routes` already paid for: `...stored` still
+    // carries the old pair, so omitting the key would keep a model the operator
+    // just removed.
+    const client = stubClient(STORED_MODEL)
+    client.models = async () => MODELS
+    renderPanel(client, DEVICES)
+    const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
+    await waitFor(() => expect(select.value).not.toBe(''))
+    fireEvent.change(select, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存子智能体配置' }))
+    await waitFor(() => expect(client.puts).toHaveLength(1))
+    expect(client.puts[0]!.defaultModel).toBeUndefined()
+  })
+})
+
+describe('⑫ #426 a half-configured default model reads as a sentence', () => {
+  it('⑫a the resolver problem reaches the page translated, not as its code', async () => {
+    // The operator wrote one half in the file (the page has no per-field box
+    // for it), so the only useful answer is a sentence about the PAIR.
+    const client = stubClient({
+      ...DISABLED,
+      subagent: { revision: 2, enabled: true, device: 'desk-1', agentId: 'agent-7', defaultModel: { modelId: 'm-1', providerId: '' } },
+      status: { state: 'failed', reason: { code: 'invalid', problems: [{ code: 'model-pair-incomplete', field: 'defaultModel' }] } },
+    })
+    renderPanel(client, DEVICES)
+    expect(
+      await screen.findByText(/defaultModel 需要同时给出 modelId 与 providerId/),
+    ).toBeDefined()
+    expect(screen.queryByText('model-pair-incomplete')).toBeNull()
   })
 })

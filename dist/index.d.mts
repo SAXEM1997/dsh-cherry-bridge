@@ -71,6 +71,16 @@ interface SubagentConfig {
   maxInteractionAbandons?: number;
   /** The revision this config was read at; the next `PUT` quotes it (#233). */
   revision?: number;
+  /**
+   * The model a delegation creates its session with (#426).
+   *
+   * Both halves or neither: the protocol has no half-model, and a resolved
+   * config is the only shape the runner and the page read.
+   */
+  defaultModel?: {
+    modelId: string;
+    providerId: string;
+  };
 }
 //#endregion
 //#region src/tools.d.ts
