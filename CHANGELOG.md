@@ -10,7 +10,9 @@ surface change.
 Every release section states the Cherry Studio **desktop** range it was verified
 against; the range for the current tree is **2.1.4 – 2.2.5** (the `v3` pairing QR
 needs 2.1.8+, the `v2` QR works from 2.1.4). 2.2.2 and 2.2.5 are covered by the
-0.4.0 and 0.4.4 smokes in `docs/e2e-checklist.md`, not by a full walk. This tree
+0.4.0 and 0.4.4 smokes in `docs/e2e-checklist.md`, not by a full walk; 0.5.0 adds
+a protocol-level run against 2.2.5 there (model listing, a create with an
+explicit model, and the refusal of a model the desktop does not offer). This tree
 pins `@cherrystudio/remote-protocol` **0.10.0** with the transport at **0.2.5**:
 desktop 2.2.5 ships 0.10.0 / 0.2.8, 2.2.2 ships 0.8.0 / 0.2.6, 2.1.8–2.1.10 ship
 0.7.0 / 0.2.5; 0.8.0 only ADDS `agent.tasks.*` over 0.7.0, 0.10.0 only ADDS
@@ -19,6 +21,56 @@ bit, and transport 0.2.6 / 0.2.8 change no JS, so the wire this plugin uses is
 identical across the range. Sections written before this
 convention do not carry the line; both READMEs state the same range for readers
 who never open this file.
+
+## v0.5.0 (2026-12-01)
+
+**中文**
+
+本版新增「新建会话可选模型」与「实验性子智能体的委派默认模型」两项能力，其余行为不变。前者跟随
+桌面端 2.2.5 的协议增量：新增 `cherry_models` 列出可选模型，`cherry_create` 可显式指定
+`modelId`/`providerId` 建会话；协议包由此钉到 `0.10.0`（transport 仍是 `0.2.5`）。没有广告该 hello 能力位的
+桌面（2.2.3 及以下）不会被发送 `model` 键，工具回 `model-selection-unsupported`、委派跳过所选模型
+并沿用桌面默认，因此老桌面上的既有用法不变。工具族由 15 个变为 16 个（另有第 17 个、默认关闭的
+`cherry_subagent`），委派与其余工具的参数形状除上述新增项外未变。桌面端兼容范围仍为 **2.1.4 – 2.2.5**。
+
+**变更**
+
+- #417 记录 2.2.5 桌面的增量协议（`0.10.0` / `0.2.8`），e2e 清单补上 0.4.4 的真机一节。
+- #420 写明 `engines.dsh` 的预发布语义也会放行 `0.2.3-alpha.*`（未实测），并在两份 README 同步。
+- #423 新增 `cherry_models` 与 `cherry_create` 的 `modelId`/`providerId`，hello 能力位与诊断字段随之上行，协议 pin 由 `0.8.0` 升到 `0.10.0`。
+- #424 把模型能力的两处拒绝收成同一条首句并修正文档里的工具计数。
+- #425 补测拒绝路径的尾句、能力位门序与 `MODEL_UNAVAILABLE` 的窄匹配。
+- #427 实验性子智能体可配默认模型：`subagent.json` 的 `defaultModel`、`GET /subagent/models` 与设置页选择器；不支持的桌面跳过并记一条 warn。
+- #428 给每个用例一个空闲编号、每个 docblock 归位，并让 `defaultModel: {}` 也报 `model-pair-incomplete`。
+- #429 选择器在拿不到列表时说清楚：失败按错误码出文案，只有真的读到列表才说「不在这个列表里」。
+- #430 e2e 记录 #426 的真机结论，其中以不存在的模型对被拒（`MODEL_UNAVAILABLE`）作为桌面确实校验该键的证据。
+
+**English**
+
+This release adds two capabilities — a per-session model for new sessions, and a
+configurable default model for the experimental subagent — and changes nothing
+else. The first follows the desktop's 2.2.5 protocol increment: `cherry_models`
+lists the models a new session may name, and `cherry_create` accepts
+`modelId`/`providerId`; the protocol package is therefore pinned at `0.10.0`
+(transport stays `0.2.5`). A desktop without the capability (2.2.3 and older)
+never receives a `model` key: the tool answers `model-selection-unsupported`, a
+delegation skips the chosen model and uses the desktop's own, so existing use on
+older desktops is unchanged. The tool family grows from 15 to 16 (plus the
+off-by-default 17th, `cherry_subagent`); apart from the additions above, the
+delegation's and the other tools' parameter shapes are unchanged. The verified
+desktop range remains **2.1.4 – 2.2.5**.
+
+**Changes**
+
+- #417 records the 2.2.5 desktop's additive protocol (`0.10.0` / `0.2.8`) and adds the 0.4.4 real-machine section to the e2e checklist.
+- #420 states that `engines.dsh`'s prerelease semantics also admit `0.2.3-alpha.*` (unexercised), in both READMEs.
+- #423 adds `cherry_models` and `modelId`/`providerId` on `cherry_create`, carries the hello bit and a diagnostics field, and moves the protocol pin from `0.8.0` to `0.10.0`.
+- #424 gives the model capability's two refusals one shared lead and corrects the tool counts in the docs.
+- #425 pins the refusals' remedy tails, the capability gate's order and the narrow `MODEL_UNAVAILABLE` match.
+- #427 lets a delegation carry a configured default model: `defaultModel` in `subagent.json`, `GET /subagent/models`, and a settings-page picker; a desktop that cannot choose one skips it and logs one warning.
+- #428 gives each case a free number, restores each docblock to its declaration, and makes `defaultModel: {}` report `model-pair-incomplete` too.
+- #429 makes the picker honest when it cannot read a list: a failure answers by error code, and "not in this list" is said only after a list arrives.
+- #430 records #426's real-machine results, using a nonexistent model pair's refusal (`MODEL_UNAVAILABLE`) as the proof that the desktop validates the key.
 
 ## v0.4.4 (2026-11-27)
 
