@@ -424,6 +424,33 @@ http://127.0.0.1:23023/cherry-remote/api/scope`（宿主换过端口就换端口
 - **`{ref}` 形态的提示词**：该任务的提示词短到被对端内联，`agent.tasks.content.read` 那条路径本轮没走。
 - **§D 的重连判别点（#369）**、**§H 的上传续传（#327）**：仍没有构造出链路中断。
 
+### 0.4.4（2026-12-01 · DSH profile `web` · 桌面端 ISV-ZYX 2.2.5）
+
+> 本轮不验新功能，只把「0.4.4 能否连 2.2.5」从推断变成实测：2.2.5 起桌面端内置协议包从
+> `0.8.0` / `0.2.6` 抬到 `0.10.0` / `0.2.8`，插件仍钉 `0.8.0` / `0.2.5`。桌面端版本由维护者
+> 告知（**2.2.5**）——协议里没有 app 版本字段，`connection.hello` 只广告能力位与 limits，而
+> 0.10.0 新增的 `agentSessionModelSelection` 位不被本插件的 `HelloResult` 读取，所以这一行
+> 仍是**转述**；被实测证明的是「线路仍可互通」，不是「版本号被协议读出来」。
+
+| 项 | 结果 | 观测 |
+| --- | --- | --- |
+| 装机生效 | 通过 | `/dsh-home/profiles/web/node_modules/dsh-cherry-bridge` 为 `0.4.4`；`package.json`、`dist/index.mjs`、`dist/index.d.mts`、`lib/client.js`、`locale/zh.json`、`locale/en.json`、`README.md`、`README.en.md` 与 npm 已发布 tarball **逐文件 sha256 全同**（`52e1f605…` / `41084a58…` / `1ce7190b…` / `47b84614…` / `8fe01bf8…` / `a08bf83f…` / `41163963…` / `cfb0036c…`） |
+| 离线设备的按需连接 | 通过 | `/diagnostics` 里该设备 `state:"offline"`；随后一次 `cherry_agents` 连上，返回 6 个 agent（列表里的 `model` 字段 0.8.0 就有，**不能**当作 0.10.0 的证据） |
+| hello 协商结果 | 通过 | `heartbeatMs:20000`、`subscriptions:8`、`pageItems:100`、`inFlightRequests:16`、`messageSummaries:1` —— 与 2.2.2 逐项相同；线路版本仍是 `[1]` |
+| `cherry_workspaces` | 通过 | 5 个注册工作区 + `systemWorkspace:true` |
+| `cherry_create`（注册工作区） | 通过 | `status:"applied"`，`sessionId:9296341d…`，`historyRevision:1796107098087`，`workspaceKind:"registered"` |
+| `cherry_send` 带 1 个附件（136 B / 64×64 有效 PNG） | 通过 | `status:"completed"`；回显 `{filename:"e2e-2.2.5.png", mediaType:"image/png", byteLength:136, uploadId:"c4a7e883…"}`；agent 回复「收到，共 1 个附件。」 |
+| 读回图片（`includeImages:true`） | 通过 | `image:{attachmentId:"sha256:7e047289…", mediaType:"image/png", bytes:136, width:64, height:64, name:"e2e-2.2.5.png"}`；工具结果渲染为 1 个 image block |
+| `cherry_tasks` 默认 `list` | 通过 | 1 个任务 `daily-briefing`：`status:"paused"`、`trigger:{kind:"cron", expr:"0 1 * * *"}`；`agent.tasks.*` 在 0.10.0 上仍应答 |
+
+**本轮未覆盖**（**不是通过**）：
+
+- **0.10.0 新增的 `agent.models.list` 与 `sessions.create.model`**：插件还不发这两个调用；
+  而且 `sessions.create` 是 strict object，**≤2.2.3 的桌面收到 `model` 会直接拒绝**，
+  本机即使支持也没有路径触发。
+- **`agentSessionModelSelection` 能力位**：`HelloResult` 不读它，诊断里看不到它。
+- **配对、交互应答、多设备、上传续传、重连判别**：未重跑，不在本轮改动面上。
+
 ## 第三部分：诊断与发布核对
 
 - [ ] `GET /cherry-remote/api/diagnostics` 返回设备状态/连接统计/最近错误摘要，
