@@ -1155,7 +1155,9 @@ describe('⑪ #426 the delegation default model', () => {
 describe('⑫ #426 a half-configured default model reads as a sentence', () => {
   it('⑫a the resolver problem reaches the page translated, not as its code', async () => {
     // The operator wrote one half in the file (the page has no per-field box
-    // for it), so the only useful answer is a sentence about the PAIR.
+    // for it), so the only useful answer is a sentence about the PAIR. The
+    // fixture's `{code, field}` is the shape `SUB-46c` proves the resolver
+    // emits — this case is about the SENTENCE, and the join is asserted there.
     const client = stubClient({
       ...DISABLED,
       subagent: { revision: 2, enabled: true, device: 'desk-1', agentId: 'agent-7', defaultModel: { modelId: 'm-1', providerId: '' } },

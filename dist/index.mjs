@@ -8470,8 +8470,10 @@ var CherryToolEngine = class {
 	/**
 	* Connections already told that their operator's `defaultModel` cannot be
 	* honoured (#426). ONE warn per connection: a delegation loop would otherwise
-	* repeat the same sentence on every run, and the fact cannot change while the
-	* connection lives.
+	* repeat the same sentence on every run. The latch is per CONNECTION because
+	* the capability is a hello fact — a reconnect re-handshakes, so an upgraded
+	* desktop may answer differently, and a fresh connection deserves a fresh
+	* chance to say so.
 	*/
 	#modelSkipWarned = /* @__PURE__ */ new WeakSet();
 	/**
