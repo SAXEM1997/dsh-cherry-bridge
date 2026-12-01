@@ -5,7 +5,7 @@ import {
   DEFAULT_MAX_INTERACTION_ABANDONS,
   DEFAULT_SUBAGENT_TIMEOUT_MS,
 } from '../../src/defaults.js'
-import { resolveSubagentConfig } from '../../src/subagent.js'
+import { resolveSubagentConfig, sameSubagentResolution } from '../../src/subagent.js'
 
 /**
  * Issue #231 — the configuration table.
@@ -407,7 +407,7 @@ describe('resolution: routes are the delegation target table (SUB-10..14)', () =
   })
 })
 
-describe('resolution: `defaultModel` — one pair or nothing (#426)', () => {
+describe('resolution: `defaultModel` — one pair or nothing (SUB-46, #426)', () => {
   const withModel = (defaultModel: unknown) => ({
     enabled: true,
     device: 'desk-1',
@@ -416,14 +416,14 @@ describe('resolution: `defaultModel` — one pair or nothing (#426)', () => {
     defaultModel,
   })
 
-  it('carries a complete pair through to the resolved config', () => {
+  it('SUB-46a carries a complete pair through to the resolved config', () => {
     const resolved = resolveSubagentConfig(withModel({ modelId: 'glm-5.3', providerId: 'p-1' }))
     expect(resolved.kind).toBe('ready')
     if (resolved.kind !== 'ready') return
     expect(resolved.config.defaultModel).toEqual({ modelId: 'glm-5.3', providerId: 'p-1' })
   })
 
-  it('omits the field when the operator configured none', () => {
+  it('SUB-46b omits the field when the operator configured none', () => {
     const resolved = resolveSubagentConfig(COMPLETE)
     if (resolved.kind !== 'ready') throw new Error('expected ready')
     // ABSENT, not `undefined`-valued: `sameSubagentResolution` compares JSON, and
@@ -431,7 +431,7 @@ describe('resolution: `defaultModel` — one pair or nothing (#426)', () => {
     expect(resolved.config).not.toHaveProperty('defaultModel')
   })
 
-  it('refuses half a pair by name, on either side', () => {
+  it('SUB-46c refuses half a pair by name, on either side', () => {
     for (const half of [{ modelId: 'glm-5.3' }, { providerId: 'p-1' }]) {
       const resolved = resolveSubagentConfig(withModel(half))
       expect(resolved.kind).toBe('invalid')
@@ -443,7 +443,7 @@ describe('resolution: `defaultModel` — one pair or nothing (#426)', () => {
     }
   })
 
-  it('refuses a non-object, an empty id and a non-string id', () => {
+  it('SUB-46d refuses a non-object, an empty id and a non-string id', () => {
     const codes = (value: unknown): string[] => {
       const resolved = resolveSubagentConfig(withModel(value))
       return resolved.kind === 'invalid' ? resolved.problems.map((problem) => problem.code) : []
@@ -451,5 +451,18 @@ describe('resolution: `defaultModel` — one pair or nothing (#426)', () => {
     expect(codes('glm-5.3')).toContain('not-object')
     expect(codes({ modelId: '', providerId: 'p-1' })).toContain('empty')
     expect(codes({ modelId: 7, providerId: 'p-1' })).toContain('not-string')
+  })
+
+  it('SUB-46e two configs that differ ONLY in the pair are different decisions', () => {
+    // `sameSubagentResolution` is the "did the operator change anything" answer,
+    // and it compares the RESOLVED config. A pair the comparison cannot see would
+    // let a save that only picked a model report "nothing changed".
+    const base = { ...COMPLETE, enabled: true }
+    const without = resolveSubagentConfig(base)
+    const withOne = resolveSubagentConfig({ ...base, defaultModel: { modelId: 'm', providerId: 'p' } })
+    const withOther = resolveSubagentConfig({ ...base, defaultModel: { modelId: 'n', providerId: 'p' } })
+    expect(sameSubagentResolution(without, withOne)).toBe(false)
+    expect(sameSubagentResolution(withOne, withOther)).toBe(false)
+    expect(sameSubagentResolution(withOne, resolveSubagentConfig({ ...base, defaultModel: { modelId: 'm', providerId: 'p' } }))).toBe(true)
   })
 })

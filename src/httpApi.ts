@@ -1446,6 +1446,11 @@ async function subagentModels(
     writeError(res, 400, 'invalid-request', 'a `device` query parameter is required')
     return
   }
+  // `agentId` is REQUIRED here, unlike `targets`, because the protocol says so:
+  // `agent.models.list` types it `z.ZodString` inside a strict object, so a
+  // listing without one is a malformed request at the desktop, not a whole-
+  // catalogue answer. The design's `[&agentId=…]` bracket was wrong; §6 now
+  // records the correction.
   const agentId = query.get('agentId') ?? ''
   if (agentId === '') {
     writeError(res, 400, 'invalid-request', 'an `agentId` query parameter is required')

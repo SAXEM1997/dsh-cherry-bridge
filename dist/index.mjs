@@ -8788,9 +8788,10 @@ var CherryToolEngine = class {
 	}
 	/**
 	* The models a delegation may name on one device (#426) — the settings page's
-	* picker source, and NOT a second `cherry_models`: it takes one page, because a
-	* dropdown cannot use more, and it answers `unsupported` as a KIND so the page
-	* can show a note instead of an error.
+	* picker source, and NOT a second `cherry_models`: its `limit` IS the picker's
+	* page size, so `truncated` means "more than a dropdown shows" rather than the
+	* protocol ceiling, and `unsupported` is a KIND so the page can show a note
+	* instead of an error.
 	*/
 	async listModels(device, agentId) {
 		const quarantined = this.#quarantineVerdict();
@@ -8799,13 +8800,11 @@ var CherryToolEngine = class {
 		if (this.#isVerdict(resolved)) return resolved;
 		const { connection } = resolved;
 		if (connection.limits.modelSelection !== true) return { kind: "unsupported" };
-		const page = await this.#aggregate(connection, "agent.models.list", { agentId }, (result) => ({
-			...arrayOf(result["items"]),
-			nextCursor: result["nextCursor"]
-		}), {
-			limit: MAX_AGGREGATE_LIMIT,
+		const page = await this.#walkModels(connection, { agentId }, {
+			limit: SUBAGENT_MODEL_PICKER_PAGE,
 			maxPerPage: SUBAGENT_MODEL_PICKER_PAGE
 		});
+		if (page === void 0) return { kind: "unsupported" };
 		return {
 			kind: "models",
 			models: projectModelOptions(page.items),
@@ -9027,6 +9026,27 @@ var CherryToolEngine = class {
 			...arrayOf(result["items"]),
 			nextCursor: result["nextCursor"]
 		}), walk);
+	}
+	/**
+	* The `agent.models.list` walk, shared by `cherry_models` and
+	* {@link CherryToolEngine.listModels} (#426).
+	*
+	* `undefined` means the peer does not serve the method at all (`-32601`, the
+	* shape a desktop between hello-bit and handler table answers). Folding it
+	* HERE is what keeps the two faces from drifting: the tool reports it as
+	* `model-selection-unsupported` with a message, the picker as its `unsupported`
+	* kind, and neither ever surfaces a raw JSON-RPC code.
+	*/
+	async #walkModels(connection, params, walk) {
+		try {
+			return await this.#aggregate(connection, "agent.models.list", params, (result) => ({
+				...arrayOf(result["items"]),
+				nextCursor: result["nextCursor"]
+			}), walk);
+		} catch (error) {
+			if (!isMethodNotFound(error)) throw error;
+			return;
+		}
 	}
 	/**
 	* The `agent.workspaces.list` walk plus the page-level `systemWorkspace` flag,
@@ -9330,22 +9350,14 @@ var CherryToolEngine = class {
 					params
 				};
 				const resume = this.#listResume(args["cursor"], binding);
-				let page;
-				try {
-					page = await this.#aggregate(connection, "agent.models.list", params, (result) => ({
-						...arrayOf(result["items"]),
-						nextCursor: result["nextCursor"]
-					}), {
-						limit: aggregateLimit(args["limit"]),
-						...resume === void 0 ? {} : { resume }
-					});
-				} catch (error) {
-					if (!isMethodNotFound(error)) throw error;
-					return {
-						error: "model-selection-unsupported",
-						message: modelSelectionUnsupportedMessage("the peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop.")
-					};
-				}
+				const page = await this.#walkModels(connection, params, {
+					limit: aggregateLimit(args["limit"]),
+					...resume === void 0 ? {} : { resume }
+				});
+				if (page === void 0) return {
+					error: "model-selection-unsupported",
+					message: modelSelectionUnsupportedMessage("the peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop.")
+				};
 				return this.#listPage(page, binding);
 			}
 		});
@@ -10969,7 +10981,7 @@ var CherryToolEngine = class {
 		const sendsModel = input.defaultModel !== void 0 && connection.limits.modelSelection === true;
 		if (input.defaultModel !== void 0 && !sendsModel && !this.#modelSkipWarned.has(connection)) {
 			this.#modelSkipWarned.add(connection);
-			console.warn("[cherry-remote] 委派默认模型未生效：此桌面不支持会话级模型选择（需要 Cherry Studio 2.2.5+），委派使用桌面默认模型");
+			console.warn(`[cherry-remote] delegation default model not applied: device ${record.deviceId} does not advertise agentSessionModelSelection (needs Cherry Studio 2.2.5+); this run uses the desktop's own default`);
 		}
 		const created = await this.#command(connection, "agent.sessions.create", {
 			commandId: randomUUID(),

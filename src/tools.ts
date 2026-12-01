@@ -374,16 +374,6 @@ export interface SubagentTargetsListing {
   truncated?: SubagentTargetsTruncation
 }
 
-/**
- * {@link CherryToolEngine.listTargets}'s answer: a candidate listing, or the
- * device verdict that prevented one.
- *
- * The four verdicts are the TOOL face's own members — same discriminants, same
- * fields — so the HTTP face maps them instead of translating a parallel set of
- * codes. They ride IN BAND rather than being thrown: the settings page has to
- * render "candidates are unavailable right now, type the id" for all four, and
- * an exception would make every one of them a 500 on the way out.
- */
 /** One model a new delegation may name, projected for the picker (#426). */
 export interface SubagentModelOption {
   modelId: string
@@ -407,6 +397,16 @@ export type SubagentModelsOutcome =
   | { readonly kind: 'unsupported' }
   | { readonly kind: 'models'; readonly models: SubagentModelOption[]; readonly truncated?: boolean }
 
+/**
+ * {@link CherryToolEngine.listTargets}'s answer: a candidate listing, or the
+ * device verdict that prevented one.
+ *
+ * The four verdicts are the TOOL face's own members — same discriminants, same
+ * fields — so the HTTP face maps them instead of translating a parallel set of
+ * codes. They ride IN BAND rather than being thrown: the settings page has to
+ * render "candidates are unavailable right now, type the id" for all four, and
+ * an exception would make every one of them a 500 on the way out.
+ */
 export type SubagentTargetsOutcome =
   | CherryDeviceNotFound
   | CherryAmbiguousDevice
@@ -3337,9 +3337,10 @@ export class CherryToolEngine {
 
   /**
    * The models a delegation may name on one device (#426) — the settings page's
-   * picker source, and NOT a second `cherry_models`: it takes one page, because a
-   * dropdown cannot use more, and it answers `unsupported` as a KIND so the page
-   * can show a note instead of an error.
+   * picker source, and NOT a second `cherry_models`: its `limit` IS the picker's
+   * page size, so `truncated` means "more than a dropdown shows" rather than the
+   * protocol ceiling, and `unsupported` is a KIND so the page can show a note
+   * instead of an error.
    */
   async listModels(device: string, agentId: string): Promise<SubagentModelsOutcome> {
     const quarantined = this.#quarantineVerdict()
@@ -3348,15 +3349,18 @@ export class CherryToolEngine {
     const resolved = await this.#resolve(device)
     if (this.#isVerdict(resolved)) return resolved
     const { connection } = resolved
+    // The gate is the hello BIT, exactly as `cherry_models` has it: a peer
+    // without it rejects `model` outright, so the picker must not offer one.
     if (connection.limits.modelSelection !== true) return { kind: 'unsupported' }
 
-    const page = await this.#aggregate(
-      connection,
-      'agent.models.list',
-      { agentId },
-      (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
-      { limit: MAX_AGGREGATE_LIMIT, maxPerPage: SUBAGENT_MODEL_PICKER_PAGE },
-    )
+    const page = await this.#walkModels(connection, { agentId }, {
+      limit: SUBAGENT_MODEL_PICKER_PAGE,
+      maxPerPage: SUBAGENT_MODEL_PICKER_PAGE,
+    })
+    // The bit is authoritative for CREATE; this method is separate and a peer in
+    // between can advertise one without serving the other. Same verdict either
+    // way, so the page shows one note instead of two stories.
+    if (page === undefined) return { kind: 'unsupported' }
     return {
       kind: 'models',
       models: projectModelOptions(page.items),
@@ -3818,6 +3822,35 @@ export class CherryToolEngine {
   }
 
   /**
+   * The `agent.models.list` walk, shared by `cherry_models` and
+   * {@link CherryToolEngine.listModels} (#426).
+   *
+   * `undefined` means the peer does not serve the method at all (`-32601`, the
+   * shape a desktop between hello-bit and handler table answers). Folding it
+   * HERE is what keeps the two faces from drifting: the tool reports it as
+   * `model-selection-unsupported` with a message, the picker as its `unsupported`
+   * kind, and neither ever surfaces a raw JSON-RPC code.
+   */
+  async #walkModels(
+    connection: DeviceConnection,
+    params: Record<string, unknown>,
+    walk: AggregateWalk<Record<string, unknown>>,
+  ): Promise<CherryPage<Record<string, unknown>> | undefined> {
+    try {
+      return await this.#aggregate(
+        connection,
+        'agent.models.list',
+        params,
+        (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
+        walk,
+      )
+    } catch (error) {
+      if (!isMethodNotFound(error)) throw error
+      return undefined
+    }
+  }
+
+  /**
    * The `agent.workspaces.list` walk plus the page-level `systemWorkspace` flag,
    * shared by `cherry_workspaces` and {@link CherryToolEngine.listTargets}.
    *
@@ -4165,30 +4198,21 @@ export class CherryToolEngine {
         }
         const binding: ListResumeBinding = { method: 'agent.models.list', deviceId: record.deviceId, params }
         const resume = this.#listResume(args['cursor'], binding)
-        let page: CherryPage<Record<string, unknown>>
-        try {
-          page = await this.#aggregate(
-            connection,
-            'agent.models.list',
-            params,
-            (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
-            { limit: aggregateLimit(args['limit']), ...(resume === undefined ? {} : { resume }) },
-          )
-        } catch (error) {
-          // The hello bit is authoritative for the CREATE arm, but the listing
-          // is a method of its own: a peer can advertise selection and still not
-          // serve `agent.models.list` (a build between the two, a proxy that
-          // filters methods). Reporting `-32601` raw would name a JSON-RPC code
-          // instead of the missing capability, so it is folded into the same
-          // verdict the no-bit arm answers — and the message keeps the
-          // inconsistency visible to whoever has to explain it.
-          if (!isMethodNotFound(error)) throw error
+        // The hello bit is authoritative for the CREATE arm, but the listing is
+        // a method of its own: a peer can advertise selection and still not serve
+        // `agent.models.list` (a build between the two, a proxy that filters
+        // methods). `#walkModels` folds `-32601` into the same verdict the no-bit
+        // arm answers — and the message keeps the inconsistency visible.
+        const page = await this.#walkModels(connection, params, {
+          limit: aggregateLimit(args['limit']),
+          ...(resume === undefined ? {} : { resume }),
+        })
+        if (page === undefined) {
           return {
             error: 'model-selection-unsupported',
-            message:
-              modelSelectionUnsupportedMessage(
-                'the peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop.',
-              ),
+            message: modelSelectionUnsupportedMessage(
+              'the peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop.',
+            ),
           } satisfies Record<string, unknown>
         }
         return this.#listPage(page, binding)
@@ -6815,7 +6839,7 @@ export class CherryToolEngine {
     if (input.defaultModel !== undefined && !sendsModel && !this.#modelSkipWarned.has(connection)) {
       this.#modelSkipWarned.add(connection)
       console.warn(
-        '[cherry-remote] 委派默认模型未生效：此桌面不支持会话级模型选择（需要 Cherry Studio 2.2.5+），委派使用桌面默认模型',
+        `[cherry-remote] delegation default model not applied: device ${record.deviceId} does not advertise agentSessionModelSelection (needs Cherry Studio 2.2.5+); this run uses the desktop's own default`,
       )
     }
     const created = await this.#command(connection, 'agent.sessions.create', {

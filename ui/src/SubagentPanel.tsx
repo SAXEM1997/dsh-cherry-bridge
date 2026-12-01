@@ -1179,7 +1179,14 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
                   {t('subagent.model')}
                   <select
                     className="cherry-subagent-select"
-                    value={draft.modelId === '' ? '' : JSON.stringify([draft.providerId, draft.modelId])}
+                    // TRIMMED, like the body and the option predicate below: a
+                    // stored pair with padding is not the value any option
+                    // carries, and the browser would fall back to the first one.
+                    value={
+                      draft.modelId.trim() === '' || draft.providerId.trim() === ''
+                        ? ''
+                        : JSON.stringify([draft.providerId.trim(), draft.modelId.trim()])
+                    }
                     disabled={readOnly || modelState === undefined || modelState.state !== 'ready'}
                     onChange={(event) => {
                       if (event.target.value === '') {

@@ -2179,6 +2179,25 @@ describe('⑩ the experiment’s document (#233)', () => {
     })
   })
 
+  it('⑩a′ GET and PUT carry `defaultModel` through unchanged (#426)', async () => {
+    // The pair is a DOCUMENT field, so it must survive the body projection: a
+    // whitelist that has not learned about it would silently drop what the
+    // operator just saved.
+    const PAIR = { modelId: 'glm-5.3', providerId: 'p-1' }
+    mount({ subagent: experiment() })
+    const saved = await call('/subagent', {
+      method: 'PUT',
+      body: JSON.stringify({ ...ENABLED, defaultModel: PAIR, expectedRevision: 0 }),
+    })
+    expect(saved.status).toBe(200)
+    expect(saved.json.subagent).toEqual({ ...ENABLED, defaultModel: PAIR, revision: 1 })
+    expect((await call('/subagent')).json.subagent).toEqual({
+      ...ENABLED,
+      defaultModel: PAIR,
+      revision: 1,
+    })
+  })
+
   it('⑩b PUT stores the document, bumps the revision, and the GET reads it back', async () => {
     mount({ subagent: experiment() })
     const saved = await call('/subagent', {
@@ -2586,9 +2605,8 @@ describe('⑫ the delegation picker’s model source (#426)', () => {
 
   function models(
     answer: unknown,
-    options: { agentId?: string } = {},
-  ): { deps: ModelSeam; calls: Array<{ device: string; agentId: string }> } {
-    const calls: Array<{ device: string; agentId: string }> = []
+  ): { deps: ModelSeam; calls: Array<{ device: string; agentId: string | undefined }> } {
+    const calls: Array<{ device: string; agentId: string | undefined }> = []
     return {
       calls,
       deps: {

@@ -442,3 +442,99 @@ describe('listTargets: the settings page’s candidate source (#260)', () => {
     )
   })
 })
+
+// ---------------------------------------------------------------------------
+// The model picker's source (#426): `CherryToolEngine.listModels`
+// ---------------------------------------------------------------------------
+
+/**
+ * WHY THIS IS HERE AND NOT IN `httpApi.test.ts`. That suite stubs the seam, so
+ * it can only prove the ROUTE's four answers; the capability gate, the walk's
+ * bound, the projection and the `-32601` fold live in the engine and were
+ * covered by nothing. Same rig as `listTargets`, for the same reason: it is the
+ * production engine against a real connection.
+ */
+describe('listModels: the delegation picker’s candidate source (#426)', () => {
+  const CAPABLE = { hello: { capabilities: { agentSessionModelSelection: true } } } as const
+
+  it('① projects the catalogue and never leaks an unlisted field', async () => {
+    const rig = await makeRig({
+      ...CAPABLE,
+      agent: {
+        agents: agentsFixture(1),
+        models: [
+          { modelId: 'glm-5.3', providerId: 'p-1', name: 'GLM', providerName: 'new-api' },
+          { modelId: 'x', providerId: 'p-2', name: 'X' },
+        ],
+      },
+    })
+
+    const outcome = await rig.engine.listModels('dev-A', 'agent-000')
+
+    expect(outcome).toEqual({
+      kind: 'models',
+      models: [
+        { modelId: 'glm-5.3', providerId: 'p-1', name: 'GLM', providerName: 'new-api' },
+        { modelId: 'x', providerId: 'p-2', name: 'X' },
+      ],
+    })
+    expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(1)
+  })
+
+  it('② stops at ONE picker page and says the list was cut', async () => {
+    // `truncated` must mean "more than a dropdown shows". Asking for the whole
+    // catalogue (1000) would make the flag fire at 1001 while the page's note
+    // says "the first 100" — the mismatch this case pins.
+    const rig = await makeRig({
+      ...CAPABLE,
+      agent: {
+        agents: agentsFixture(1),
+        models: Array.from({ length: 150 }, (_unused, index) => ({
+          modelId: `m-${String(index).padStart(3, '0')}`,
+          providerId: 'p-1',
+          name: `Model ${index}`,
+        })),
+      },
+    })
+
+    const outcome = (await rig.engine.listModels('dev-A', 'agent-000')) as {
+      models: unknown[]
+      truncated?: boolean
+    }
+
+    expect(outcome.models).toHaveLength(100)
+    expect(outcome.truncated).toBe(true)
+  })
+
+  it('③ a desktop without the hello bit is `unsupported`, and no request is sent', async () => {
+    const rig = await makeRig({
+      agent: { agents: agentsFixture(1), models: [{ modelId: 'm', providerId: 'p', name: 'M' }] },
+    })
+
+    expect(await rig.engine.listModels('dev-A', 'agent-000')).toEqual({ kind: 'unsupported' })
+    expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(0)
+  })
+
+  it('④ a peer that advertises the bit but does not serve the method is the SAME verdict', async () => {
+    // The two stories are one capability from the page's side. `-32601` must not
+    // become a raw JSON-RPC code on a route whose whole contract is in band.
+    const rig = await makeRig({
+      ...CAPABLE,
+      agent: { agents: agentsFixture(1), withoutModelMethods: true },
+    })
+
+    expect(await rig.engine.listModels('dev-A', 'agent-000')).toEqual({ kind: 'unsupported' })
+  })
+
+  it('⑤ an unknown device answers its verdict in band instead of throwing', async () => {
+    const rig = await makeRig(CAPABLE)
+
+    const outcome = (await rig.engine.listModels('nope', 'agent-000')) as {
+      error?: string
+      known?: string[]
+    }
+
+    expect(outcome.error).toBe('not-found')
+    expect(outcome.known).toEqual(['dev-A'])
+  })
+})

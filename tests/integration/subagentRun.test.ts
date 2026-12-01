@@ -14,6 +14,7 @@ import type {
   CherryToolsContext,
   CherryToolsDeps,
 } from '../../src/tools.js'
+import { failureReason } from '../../src/rpc/jsonRpcClient.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
 
@@ -697,7 +698,7 @@ describe('#426 the delegation default model', () => {
       // ABSENT, not `undefined`: a strict-object peer refuses the key at all.
       for (const params of created) expect(params).not.toHaveProperty('model')
       // ONE sentence for the connection, not one per delegation.
-      expect(warns.filter((line) => line.includes('委派默认模型未生效'))).toHaveLength(1)
+      expect(warns.filter((line) => line.includes('delegation default model not applied'))).toHaveLength(1)
     } finally {
       spy.mockRestore()
       await rig.stop()
@@ -714,9 +715,14 @@ describe('#426 the delegation default model', () => {
       // `runSubagentDelegation` rejects when the session could not be created —
       // falling back to the desktop default here would run a task on a model the
       // operator did not choose and could not see.
-      await expect(delegate(rig, { defaultModel: { modelId: 'gone', providerId: 'p-1' } })).rejects.toThrow(
-        /gone/,
-      )
+      // The peer's CODE is asserted, not only the prose: a caller that has to
+      // distinguish "model retired" from "session refused" reads `reason`, and
+      // the message alone cannot carry that contract.
+      const failure = (await delegate(rig, { defaultModel: { modelId: 'gone', providerId: 'p-1' } }).catch(
+        (error: unknown) => error,
+      )) as Error
+      expect(failure.message).toMatch(/gone/)
+      expect(failureReason(failure)).toBe('MODEL_UNAVAILABLE')
       expect(rig.fake.commandCallsFor('agent.sessions.create')).toHaveLength(1)
     } finally {
       await rig.stop()

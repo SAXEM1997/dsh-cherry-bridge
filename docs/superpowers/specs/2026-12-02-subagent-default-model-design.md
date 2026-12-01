@@ -63,7 +63,7 @@
 | D2 | 老桌面 | 跳过：不发 `model`，照常委派 |
 | D3 | 跳过可见性 | **设置页 + 一次 warn 日志**（工具结果与完成通知都没有通道，见 §2.2/2.3） |
 | D4 | 半对配置 | resolver 报 `model-pair-incomplete`；store 照存，页面显示，保存不拒 |
-| D5 | 页面候选来源 | 新增 `GET /subagent/models?device=&agentId=`，照 `targets` 样板：永远 200、问题带内、老桌面回 `{unsupported:'model-selection-unsupported'}` |
+| D5 | 页面候选来源 | 新增 `GET /subagent/models?device=&agentId=`，照 `targets` 样板：永远 200、问题带内、老桌面回 `{unsupported:'model-selection-unsupported'}`。**`agentId` 两者都必填**——原稿写的是 `[&agentId=<id>]`，实现时核对协议：`agent.models.list` 的 params 是 strict object 且 `agentId: z.ZodString`，缺了就是 malformed params，所以它不是可选参数 |
 | D6 | `cherry_create` 是否继承 | 不继承 |
 | D7 | 路由覆盖 | `routes[]` 不覆盖模型（本轮）；只有全局默认 |
 
@@ -87,11 +87,11 @@ else if (config.defaultModel)
     warn("默认模型未生效：此桌面不支持会话级模型选择")   // once per connection
 ```
 
-**HTTP**：`GET /subagent/models?device=<selector>[&agentId=<id>]`
+**HTTP**：`GET /subagent/models?device=<selector>&agentId=<id>`（两个都必填，见 D5 的更正）
 - 200 `{ models: [...] }`（`{modelId, providerId, name, providerName?}` 白名单投影）
 - 200 `{ problem: {code,…} }`（设备不可达/歧义/未配对，复用 `targets` 的同一套）
 - 200 `{ unsupported: 'model-selection-unsupported' }`（能力位缺席）
-- 400 仅缺 `device`
+- 400 缺 `device` 或 `agentId`（后者是协议要求，不是页面习惯）
 
 **设置页**：`SubagentPanel` 增加一个「委派默认模型」下拉（来自 `/subagent/models`，可清空），
 `unsupported` 时显示只读提示并保留已存值；`model-pair-incomplete` 时显示问题、保存不禁用。
@@ -99,10 +99,13 @@ else if (config.defaultModel)
 ## 7. 测试与验收
 
 - 单测：resolver 的 `model-pair-incomplete`、非对象、半对、全对；`sameSubagentResolution`
-  把 `defaultModel` 纳入比较。
+  把 `defaultModel` 纳入比较（`SUB-46e`）。
 - 集成（loopback fake）：能力位在 → 建会话请求带 `model`；能力位缺席 → 请求**不含** `model`，
-  且委派照常完成、warn 只出一次；fake 的 `refuseModel` 命中时委派失败并带 `MODEL_UNAVAILABLE`
-  （默认值也是值，失败要如实报）。
+  且委派照常完成、warn 只出一次；fake 的 `refuseModel` 命中时委派失败，`failureReason` 为
+  `MODEL_UNAVAILABLE`（默认值也是值，失败要如实报，且 CODE 要断言、不能只断言散文）。
+- 引擎级（`listModels` 本身，`tests/integration/subagentTargets.test.ts`）：投影字段白名单、
+  只取一页、`truncated` 的含义、无能力位不发请求、`-32601` 折叠成同一个 `unsupported`、
+  未知设备的带内裁决。
 - HTTP：`/subagent/models` 的 200/200/200/400 四态；`subagentBody` 带出 `defaultModel`。
 - 变异验证：删掉能力位判断（老桌面也发 model）、删掉 warn、删掉 resolver 的 pair 判定，各自变红。
 - 真机：等含本改动的构建装上后，在设置页选一个模型 → 委派一次 → 在桌面端会话里确认用的是它；
@@ -111,8 +114,9 @@ else if (config.defaultModel)
 ## 8. 留给实现者的判断
 
 - warn 的节流粒度（每连接一次 / 每设备一次）——倾向每连接一次，和 `#forgetDevice` 的日志粒度一致。
-- `/subagent/models` 是否复用 `cherry_models` 的 `#aggregate`（倾向直接一次 `agent.models.list`
-  首页，页面不需要分页；若超过 100 条，页面只显示前 100 并提示）。
+- `/subagent/models` 是否复用 `cherry_models` 的 `#aggregate`（已复用：共用的 `#walkModels`
+  也负责把 `-32601` 折成同一个 verdict）。`limit` 取 `SUBAGENT_MODEL_PICKER_PAGE`，所以
+  `truncated` 的含义就是「超过一屏」，与页面文案一致。
 
 ## 9. 与 #422 的关系
 
