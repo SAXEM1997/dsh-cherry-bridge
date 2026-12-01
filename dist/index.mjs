@@ -8259,11 +8259,12 @@ var RunAbortedError = class extends Error {
 * older desktop keeps.
 */
 /**
-* The one wording both refusals use, so two error paths do not carry two
-* near-copies that drift apart.
+* The sentence every refusal of this kind opens with. Only the remedy after it
+* is per-call: creating a session and listing models want different advice, and
+* two independent leads would drift into two dialects of the same verdict.
 */
-function MODEL_SELECTION_UNSUPPORTED_MESSAGE() {
-	return "this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); omit `modelId`/`providerId` to create the session on its default model.";
+function modelSelectionUnsupportedMessage(remedy) {
+	return "this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); " + remedy;
 }
 function sessionModelArgument(args, limits) {
 	const modelId = optionalString(args["modelId"]);
@@ -8275,7 +8276,7 @@ function sessionModelArgument(args, limits) {
 	};
 	if (limits.modelSelection !== true) return {
 		error: "model-selection-unsupported",
-		message: MODEL_SELECTION_UNSUPPORTED_MESSAGE()
+		message: modelSelectionUnsupportedMessage("omit `modelId`/`providerId` to create the session on its default model.")
 	};
 	return { model: {
 		modelId,
@@ -9233,7 +9234,7 @@ var CherryToolEngine = class {
 				const { connection, record } = resolved.link;
 				if (connection.limits.modelSelection !== true) return {
 					error: "model-selection-unsupported",
-					message: "this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); create the session without `modelId`/`providerId` to use its default model"
+					message: modelSelectionUnsupportedMessage("the model listing is unavailable; create the session without `modelId`/`providerId` to use its default model.")
 				};
 				const agentId = requiredString(args, "agentId");
 				const search = optionalString(args["search"]);
@@ -9260,7 +9261,7 @@ var CherryToolEngine = class {
 					if (!isMethodNotFound(error)) throw error;
 					return {
 						error: "model-selection-unsupported",
-						message: MODEL_SELECTION_UNSUPPORTED_MESSAGE() + " The peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop."
+						message: modelSelectionUnsupportedMessage("the peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop.")
 					};
 				}
 				return this.#listPage(page, binding);

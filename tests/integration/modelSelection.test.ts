@@ -208,8 +208,13 @@ describe('issue #421: session-level model selection', () => {
     const rig = await makeRig()
     const verdict = (await rig.call('cherry_models', { device: 'dev-A', agentId: AGENT_ID })) as {
       error?: string
+      message?: string
     }
     expect(verdict.error).toBe('model-selection-unsupported')
+    // The same lead as `cherry_create`'s refusal (#421h), different remedy.
+    expect(String(verdict.message)).toContain(
+      'does not advertise session model selection (needs Cherry Studio 2.2.5+)',
+    )
     // Proved in band, not on the wire: the tool is registered either way
     // (ADR-0001), and the refusal must cost no round trip.
     expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(0)
@@ -246,6 +251,9 @@ describe('issue #421: session-level model selection', () => {
           { modelId: 'deepseek-flash', providerId: 'p-1', name: 'deepseek-flash', providerName: 'new-api' },
           { modelId: 'glm-5.3', providerId: 'p-1', name: 'glm-5.3', providerName: 'new-api' },
           { modelId: 'gpt-5', providerId: 'p-2', name: 'gpt-5', providerName: 'openai' },
+          // Scoped to ANOTHER agent: the peer serves it only there, so a
+          // listing for this agent must not carry it.
+          { modelId: 'other-agent-only', providerId: 'p-1', name: 'other-agent-only', providerName: 'new-api', agentId: 'agent-B' },
         ],
       },
     })
@@ -319,8 +327,13 @@ describe('issue #421: session-level model selection', () => {
       workspaceId: WORKSPACE_ID,
       modelId: 'm-1',
       providerId: 'p-1',
-    })) as { error?: string }
+    })) as { error?: string; message?: string }
     expect(verdict.error).toBe('model-selection-unsupported')
+    // Both faces of this verdict open with the same sentence and differ only in
+    // the remedy: two independent leads would drift into two dialects.
+    expect(String(verdict.message)).toContain(
+      'does not advertise session model selection (needs Cherry Studio 2.2.5+)',
+    )
     // The strict-object peer would answer `INVALID_ARGUMENT`; refusing here
     // names the cause and costs no round trip.
     expect(rig.fake.commandCallsFor('agent.sessions.create')).toHaveLength(0)

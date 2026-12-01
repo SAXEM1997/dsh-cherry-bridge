@@ -325,7 +325,7 @@ const SESSION = {
 const AGENT = { agentId: 'agent-1', name: 'Agent One' }
 
 /**
- * The 15 tools the plugin registers (spec §9), taken from the plugin itself
+ * The 16 tools the plugin registers (spec §9), taken from the plugin itself
  * rather than copied here: the README's per-name assertion, the rig's
  * registration assertion and the drift assertion in `③ release configuration`
  * all read this ONE constant. With no second copy to compare against, a

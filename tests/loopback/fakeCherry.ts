@@ -342,9 +342,9 @@ export interface FakeAgentOptions {
   withoutTaskMethods?: boolean
   /**
    * Make `agent.sessions.create` refuse the 2.2.5 `model` with
-   * `MODEL_UNAVAILABLE` (#421): `true` for every model, or a specific pair.
+   * `MODEL_UNAVAILABLE` (#421) when it names this provider/model pair.
    */
-  refuseModel?: boolean | { modelId: string; providerId: string }
+  refuseModel?: { modelId: string; providerId: string }
   /**
    * Answer every `agent.models.list` with JSON-RPC `-32601` / `Method not
    * found` and NO `data`, like a desktop older than 2.2.5 whose handler table
@@ -4338,12 +4338,9 @@ export class FakeCherry {
     const model = params['model'] as { modelId?: string; providerId?: string } | undefined
     const refuseModel = this.#agent().refuseModel
     if (model !== undefined && refuseModel !== undefined) {
-      const requested = refuseModel
       if (
-        requested === true ||
-        (requested !== false &&
-          requested.modelId === model.modelId &&
-          requested.providerId === model.providerId)
+        refuseModel.modelId === model.modelId &&
+        refuseModel.providerId === model.providerId
       ) {
         throw new FakeRpcError({
           reason: 'MODEL_UNAVAILABLE',
