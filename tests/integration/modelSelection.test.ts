@@ -211,10 +211,12 @@ describe('issue #421: session-level model selection', () => {
       message?: string
     }
     expect(verdict.error).toBe('model-selection-unsupported')
-    // The same lead as `cherry_create`'s refusal (#421h), different remedy.
+    // The same lead as `cherry_create`'s refusal (#421h), different remedy —
+    // each tail names the fix for THIS face, so neither may be dropped.
     expect(String(verdict.message)).toContain(
       'does not advertise session model selection (needs Cherry Studio 2.2.5+)',
     )
+    expect(String(verdict.message)).toContain('the model listing is unavailable')
     // Proved in band, not on the wire: the tool is registered either way
     // (ADR-0001), and the refusal must cost no round trip.
     expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(0)
@@ -241,6 +243,16 @@ describe('issue #421: session-level model selection', () => {
     // `-32601` would name a JSON-RPC code where the caller needs the capability.
     expect(verdict.error).toBe('model-selection-unsupported')
     expect(String(verdict.message)).toMatch(/does not serve/i)
+  })
+
+  it('#421n the capability gate answers before the tool reads its own arguments', async () => {
+    // An old desktop plus a missing `agentId`: if the gate ran after argument
+    // validation, the caller would be told about a parameter instead of the
+    // capability, and would "fix" the argument to no avail.
+    const rig = await makeRig()
+    const verdict = (await rig.call('cherry_models', { device: 'dev-A' })) as { error?: string }
+    expect(verdict.error).toBe('model-selection-unsupported')
+    expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(0)
   })
 
   it('#421f a 2.2.5 desktop answers with the models, filtered by search', async () => {
@@ -334,6 +346,7 @@ describe('issue #421: session-level model selection', () => {
     expect(String(verdict.message)).toContain(
       'does not advertise session model selection (needs Cherry Studio 2.2.5+)',
     )
+    expect(String(verdict.message)).toContain('omit `modelId`/`providerId`')
     // The strict-object peer would answer `INVALID_ARGUMENT`; refusing here
     // names the cause and costs no round trip.
     expect(rig.fake.commandCallsFor('agent.sessions.create')).toHaveLength(0)
@@ -396,6 +409,28 @@ describe('issue #421: session-level model selection', () => {
     expect(answer['error']).toBe('MODEL_UNAVAILABLE')
     expect(answer['modelId']).toBe('gone')
     expect(answer['providerId']).toBe('p-1')
+    // The message names the same pair, so a caller reads WHICH model vanished
+    // even from the prose alone.
+    expect(String(answer['message'])).toContain('p-1/gone')
+  })
+
+  it('#421m only MODEL_UNAVAILABLE is converted; another refusal keeps its own face', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentSessionModelSelection: true } },
+      agent: { refuseSystemWorkspace: true },
+    })
+    // The peer refuses the SYSTEM workspace with NOT_FOUND while a model rides
+    // the same call. Folding that into `MODEL_UNAVAILABLE` would blame the
+    // model for a workspace problem and point the caller at `cherry_models`.
+    await expect(
+      rig.call('cherry_create', {
+        device: 'dev-A',
+        agentId: AGENT_ID,
+        workspace: 'system',
+        modelId: 'glm-5.3',
+        providerId: 'p-1',
+      }),
+    ).rejects.toThrow(/System workspace is not available/)
   })
 
   it('#421e the sanitized report keeps only the literal true', async () => {
