@@ -1222,3 +1222,35 @@ describe('⑭ #426 the picker’s two remaining faces', () => {
     expect(client.puts[0]!.defaultModel).toEqual({ modelId: 'm-1', providerId: 'p-1' })
   })
 })
+
+describe('⑮ #426 “not in this list” needs a list', () => {
+  it('⑮a a pending list shows the stored pair with NO “not in this list” sentence', async () => {
+    // The hint is a claim about a list. Before one arrives the only honest thing
+    // to show is the stored value itself.
+    const client = stubClient(STORED_MODEL)
+    client.models = () => new Promise(() => {})
+    renderPanel(client, DEVICES)
+    const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
+    expect(select.value).toBe(JSON.stringify(['p-1', 'm-1']))
+    expect(screen.queryByText(/已保存的模型不在当前列表里/)).toBeNull()
+  })
+
+  it('⑮b a device that cannot be asked shows the stored pair and no such claim', async () => {
+    const client = stubClient(STORED_MODEL)
+    client.models = async () => ({ problem: { code: 'device-unavailable', message: 'offline' } })
+    renderPanel(client, DEVICES)
+    await screen.findByText(/目标设备当前不可用/)
+    expect(screen.queryByText(/已保存的模型不在当前列表里/)).toBeNull()
+  })
+
+  it('⑮c an old desktop keeps the pair and says ONLY that it cannot choose', async () => {
+    // Two sentences about one field is the operator having to reconcile them:
+    // "this desktop cannot choose a model" and "your model is not in the list"
+    // cannot both be the useful thing to say.
+    const client = stubClient(STORED_MODEL)
+    client.models = async () => ({ unsupported: 'model-selection-unsupported' })
+    renderPanel(client, DEVICES)
+    await screen.findByText(/此桌面不支持会话级模型选择/)
+    expect(screen.queryByText(/已保存的模型不在当前列表里/)).toBeNull()
+  })
+})

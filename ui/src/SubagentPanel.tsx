@@ -773,8 +773,18 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
       (option) => option.modelId === storedPair.modelId && option.providerId === storedPair.providerId,
     )
 
-  /** The stored pair is no longer offered by this desktop's list. */
-  const modelInvalidated = storedPair !== undefined && !pairListed
+  /**
+   * The stored pair is no longer offered by this desktop's list.
+   *
+   * READY only: without a list there is nothing to be absent FROM. The loose
+   * predicate (`storedPair && !pairListed`) is what the select's fallback OPTION
+   * needs — the value must match an option while loading — but rendering it as
+   * "not in this list" would flash that sentence on every load and stand there
+   * while the device is offline, and on an old desktop it would contradict the
+   * `unsupported` note that says the saved value is kept.
+   */
+  const modelInvalidated =
+    storedPair !== undefined && modelState !== undefined && modelState.state === 'ready' && !pairListed
 
   const workspaceCandidates: TargetCandidates =
     workspaceAnswer === undefined || workspaceAnswer.key !== workspaceKey
