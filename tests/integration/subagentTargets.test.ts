@@ -457,7 +457,7 @@ describe('listTargets: the settings page’s candidate source (#260)', () => {
 describe('listModels: the delegation picker’s candidate source (#426)', () => {
   const CAPABLE = { hello: { capabilities: { agentSessionModelSelection: true } } } as const
 
-  it('① projects the catalogue and never leaks an unlisted field', async () => {
+  it('⑭ projects the catalogue and never leaks an unlisted field', async () => {
     const rig = await makeRig({
       ...CAPABLE,
       agent: {
@@ -481,7 +481,7 @@ describe('listModels: the delegation picker’s candidate source (#426)', () => 
     expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(1)
   })
 
-  it('② stops at ONE picker page and says the list was cut', async () => {
+  it('⑮ stops at ONE picker page and says the list was cut', async () => {
     // `truncated` must mean "more than a dropdown shows". Asking for the whole
     // catalogue (1000) would make the flag fire at 1001 while the page's note
     // says "the first 100" — the mismatch this case pins.
@@ -506,7 +506,7 @@ describe('listModels: the delegation picker’s candidate source (#426)', () => 
     expect(outcome.truncated).toBe(true)
   })
 
-  it('③ a desktop without the hello bit is `unsupported`, and no request is sent', async () => {
+  it('⑯ a desktop without the hello bit is `unsupported`, and no request is sent', async () => {
     const rig = await makeRig({
       agent: { agents: agentsFixture(1), models: [{ modelId: 'm', providerId: 'p', name: 'M' }] },
     })
@@ -515,7 +515,7 @@ describe('listModels: the delegation picker’s candidate source (#426)', () => 
     expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(0)
   })
 
-  it('④ a peer that advertises the bit but does not serve the method is the SAME verdict', async () => {
+  it('⑰ a peer that advertises the bit but does not serve the method is the SAME verdict', async () => {
     // The two stories are one capability from the page's side. `-32601` must not
     // become a raw JSON-RPC code on a route whose whole contract is in band.
     const rig = await makeRig({
@@ -526,7 +526,7 @@ describe('listModels: the delegation picker’s candidate source (#426)', () => 
     expect(await rig.engine.listModels('dev-A', 'agent-000')).toEqual({ kind: 'unsupported' })
   })
 
-  it('⑤ an unknown device answers its verdict in band instead of throwing', async () => {
+  it('⑱ an unknown device answers its verdict in band instead of throwing', async () => {
     const rig = await makeRig(CAPABLE)
 
     const outcome = (await rig.engine.listModels('nope', 'agent-000')) as {

@@ -2942,11 +2942,11 @@ export class CherryToolEngine {
 
   /**
    * Connections already told that their operator's `defaultModel` cannot be
-   * honoured (#426). ONE warn per connection: a delegation loop would otherwise
-   * repeat the same sentence on every run. The latch is per CONNECTION because
-   * the capability is a hello fact — a reconnect re-handshakes, so an upgraded
-   * desktop may answer differently, and a fresh connection deserves a fresh
-   * chance to say so.
+   * honoured (#426). ONE warn per pooled connection: a delegation loop would
+   * otherwise repeat the same sentence on every run. Deliberately NOT cleared on
+   * reconnect (unlike `#tasksUnsupported`, whose latch withholds a FEATURE): a
+   * suppressed log line costs nothing, and clearing this one would re-warn on
+   * every drop of a flapping link.
    */
   readonly #modelSkipWarned = new WeakSet<DeviceConnection>()
   /**
@@ -10022,13 +10022,11 @@ function arrayOf(value: unknown): {
 }
 
 /**
- * One agent row off the wire as the settings page's dropdown row (#260).
+ * One model row off the wire, projected for the picker (#426).
  *
- * A row with no usable `agentId` is DROPPED rather than labelled: an id-less
- * agent can be neither selected nor saved, and inventing one would put a target
- * on the page that no save could ever honour. A row with an id but no `name` is
- * KEPT and reported nameless — the page falls back to the id, which is exactly
- * what an operator would have typed by hand.
+ * A row without BOTH ids is dropped: `sessions.create` cannot name half a
+ * model, so such a row is not a candidate — the same rule the create call
+ * enforces. `name`/`providerName` are presentation only and stay optional.
  */
 function projectModelOptions(items: readonly Record<string, unknown>[]): SubagentModelOption[] {
   const rows: SubagentModelOption[] = []
@@ -10050,6 +10048,15 @@ function projectModelOptions(items: readonly Record<string, unknown>[]): Subagen
   return rows
 }
 
+/**
+ * One agent row off the wire as the settings page's dropdown row (#260).
+ *
+ * A row with no usable `agentId` is DROPPED rather than labelled: an id-less
+ * agent can be neither selected nor saved, and inventing one would put a target
+ * on the page that no save could ever honour. A row with an id but no `name` is
+ * KEPT and reported nameless — the page falls back to the id, which is exactly
+ * what an operator would have typed by hand.
+ */
 function projectTargetAgents(items: readonly Record<string, unknown>[]): SubagentTargetAgent[] {
   const rows: SubagentTargetAgent[] = []
   for (const item of items) {

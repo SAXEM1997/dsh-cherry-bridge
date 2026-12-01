@@ -771,15 +771,7 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
     )
 
   /** The stored pair is no longer offered by this desktop's list. */
-  const modelInvalidated =
-    draft !== undefined &&
-    modelState !== undefined &&
-    modelState.state === 'ready' &&
-    draft.modelId.trim() !== '' &&
-    draft.providerId.trim() !== '' &&
-    !modelState.options.some(
-      (option) => option.modelId === draft.modelId.trim() && option.providerId === draft.providerId.trim(),
-    )
+  const modelInvalidated = storedPair !== undefined && !pairListed
 
   const workspaceCandidates: TargetCandidates =
     workspaceAnswer === undefined || workspaceAnswer.key !== workspaceKey

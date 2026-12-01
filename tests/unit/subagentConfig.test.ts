@@ -453,6 +453,15 @@ describe('resolution: `defaultModel` — one pair or nothing (SUB-46, #426)', ()
     expect(codes({ modelId: 7, providerId: 'p-1' })).toContain('not-string')
   })
 
+  it('SUB-46f an EMPTY object names nothing and is refused, not dropped', () => {
+    // A present-but-empty pair is a field the operator believes is configured.
+    // Silently dropping it would be the one shape with no verdict at all.
+    const resolved = resolveSubagentConfig(withModel({}))
+    expect(resolved.kind).toBe('invalid')
+    if (resolved.kind !== 'invalid') return
+    expect(resolved.problems).toEqual([{ code: 'model-pair-incomplete', field: 'defaultModel' }])
+  })
+
   it('SUB-46e two configs that differ ONLY in the pair are different decisions', () => {
     // `sameSubagentResolution` is the "did the operator change anything" answer,
     // and it compares the RESOLVED config. A pair the comparison cannot see would

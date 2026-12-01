@@ -934,6 +934,13 @@ function defaultModelOf(
   const pair = value as Record<string, unknown>
   const modelId = optionalText(pair, 'modelId', problems, 'defaultModel.modelId')
   const providerId = optionalText(pair, 'providerId', problems, 'defaultModel.providerId')
+  if (modelId === undefined && providerId === undefined) {
+    // An EMPTY object names nothing at all: it is a present field that cannot be
+    // honoured, so it reads as the same half-pair problem — a silent drop would
+    // leave the operator with a pair they believe is configured.
+    problems.push({ code: 'model-pair-incomplete', field: 'defaultModel' })
+    return undefined
+  }
   if (modelId === undefined || providerId === undefined) {
     // Only when NEITHER half was already refused as a type/empty problem: one
     // mistake should read as one problem, not two names for it.

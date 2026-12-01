@@ -2179,7 +2179,7 @@ describe('⑩ the experiment’s document (#233)', () => {
     })
   })
 
-  it('⑩a′ GET and PUT carry `defaultModel` through unchanged (#426)', async () => {
+  it('⑩f GET and PUT carry `defaultModel` through unchanged (#426)', async () => {
     // The pair is a DOCUMENT field, so it must survive the body projection: a
     // whitelist that has not learned about it would silently drop what the
     // operator just saved.
@@ -2622,7 +2622,10 @@ describe('⑫ the delegation picker’s model source (#426)', () => {
     }
   }
 
-  it('⑫a answers the listing, keeping only the four projected fields', async () => {
+  it('⑫a echoes the seam’s projection and the truncation flag unchanged', async () => {
+    // The PROJECTION is the engine's (`①` in `subagentTargets.test.ts`, against a
+    // real peer); this case is the route's contract: whatever the seam answered
+    // rides out as-is, and nothing is added.
     const { deps } = models({
       kind: 'models',
       models: [

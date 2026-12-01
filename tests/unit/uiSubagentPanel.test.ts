@@ -1184,7 +1184,9 @@ describe('⑬ #426 a stored pair is SHOWN even when the list cannot be read', ()
       ...READY,
       subagent: { ...READY.subagent, defaultModel: { modelId: ' m-1 ', providerId: ' p-1 ' } },
     })
-    client.models = async () => ({ problem: { code: 'device-unavailable' } })
+    client.models = async () => ({
+      problem: { code: 'device-unavailable', message: 'dev-1 is offline' },
+    })
     renderPanel(client, DEVICES)
     const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
     await waitFor(() => expect(select.value).toBe(JSON.stringify(['p-1', 'm-1'])))
