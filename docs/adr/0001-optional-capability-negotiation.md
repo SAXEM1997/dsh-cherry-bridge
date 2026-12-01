@@ -81,6 +81,14 @@ reported about itself.
   absence is driven.
 - Adding a `degraded` source is a scope decision, not a convenience: it needs
   its own ADR, because the settings page and `/scope` both surface the set.
+- **The verdict CODE follows the capability, not this rule's spelling.** A face
+  whose absence is negotiable through a NAMED capability answers with that
+  capability's own code so a caller knows WHICH capability is missing:
+  `cherry_models` / `cherry_create`'s model arm answer
+  `model-selection-unsupported` (#421) rather than the bare `unsupported` that
+  `cherry_tasks` uses, because the latter has no hello bit to name (ADR-0001's
+  `-32601` probe) while this one does. The rules above still bind: the verdict
+  is in band, the siblings keep working, and the fake carries the knob.
 
 ## What this does not decide
 

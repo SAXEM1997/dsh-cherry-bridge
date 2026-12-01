@@ -6,7 +6,7 @@ import { createDeviceIdentity } from '@cherrystudio/remote-transport'
 import { DeviceStore } from '../../src/deviceStore.js'
 import { DeviceConnection } from '../../src/connection.js'
 import { SessionSubscriptions } from '../../src/subscriptions.js'
-import { buildDiagnostics, sanitizeDiagnostics } from '../../src/diagnostics.js'
+import { buildDiagnostics, DIAGNOSTICS_DEVICE_KEYS, sanitizeDiagnostics } from '../../src/diagnostics.js'
 import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
@@ -187,9 +187,13 @@ describe('issue #421: session-level model selection', () => {
 
     const report = diagnosticsOf(rig)
     expect(report.devices[0]!.modelSelection).toBe(true)
-    // A whitelisted projection, never the raw hello: only the field is copied.
+    // A whitelisted projection, never the raw hello: the report carries the
+    // FIXED key set of a device row and nothing from the reply beyond it.
     expect(Object.keys(report.devices[0]!).sort()).toEqual(
-      expect.arrayContaining(['deviceId', 'modelSelection']),
+      [...DIAGNOSTICS_DEVICE_KEYS].sort().filter((key) => Object.hasOwn(report.devices[0]!, key)),
+    )
+    expect(Object.keys(report.devices[0]!).sort()).toEqual(
+      ['deviceId', 'desktopIdentity', 'displayName', 'enabled', 'hosts', 'limits', 'modelSelection', 'port', 'state'].sort(),
     )
   })
 
@@ -209,6 +213,29 @@ describe('issue #421: session-level model selection', () => {
     // Proved in band, not on the wire: the tool is registered either way
     // (ADR-0001), and the refusal must cost no round trip.
     expect(rig.fake.readCallsFor('agent.models.list')).toHaveLength(0)
+    // Refusing the listing leaves the REST of the read face untouched: the
+    // refusal is that tool's verdict, not a broken connection.
+    const agents = (await rig.call('cherry_agents', { device: 'dev-A' })) as {
+      error?: string
+      items: unknown[]
+    }
+    expect(agents.error).toBeUndefined()
+    expect(Array.isArray(agents.items)).toBe(true)
+  })
+
+  it('#421l a peer that advertises the bit but serves no listing is reported, not thrown', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentSessionModelSelection: true } },
+      agent: { withoutModelMethods: true },
+    })
+    const verdict = (await rig.call('cherry_models', { device: 'dev-A', agentId: AGENT_ID })) as {
+      error?: string
+      message?: string
+    }
+    // The bit licenses the CREATE arm; it says nothing about the listing. A raw
+    // `-32601` would name a JSON-RPC code where the caller needs the capability.
+    expect(verdict.error).toBe('model-selection-unsupported')
+    expect(String(verdict.message)).toMatch(/does not serve/i)
   })
 
   it('#421f a 2.2.5 desktop answers with the models, filtered by search', async () => {
@@ -270,6 +297,7 @@ describe('issue #421: session-level model selection', () => {
 
     // The token names its filters, so a replay with DIFFERENT ones is refused
     // locally instead of reading another query's page position.
+    const before = rig.fake.readCallsFor('agent.models.list').length
     await expect(
       rig.call('cherry_models', {
         device: 'dev-A',
@@ -277,7 +305,10 @@ describe('issue #421: session-level model selection', () => {
         search: 'a',
         cursor: first.resumeCursor,
       }),
-    ).rejects.toThrow(/cursor .*same tool, device and filters|does not belong/)
+    ).rejects.toThrow('cursor was issued for a different filter set')
+    // Refused LOCALLY: a mismatched replay must not spend a round trip whose
+    // answer would be another query's page.
+    expect(rig.fake.readCallsFor('agent.models.list').length).toBe(before)
   })
 
   it('#421h an old desktop refuses a model on `cherry_create` without a request', async () => {
@@ -313,27 +344,34 @@ describe('issue #421: session-level model selection', () => {
   })
 
   it('#421j half a pair is refused locally, on either capable or old desktops', async () => {
-    const rig = await makeRig({ hello: { capabilities: { agentSessionModelSelection: true } } })
-    for (const [modelId, providerId] of [
-      ['glm-5.3', undefined],
-      [undefined, 'p-1'],
-    ] as const) {
-      const verdict = (await rig.call('cherry_create', {
-        device: 'dev-A',
-        agentId: AGENT_ID,
-        workspaceId: WORKSPACE_ID,
-        ...(modelId === undefined ? {} : { modelId }),
-        ...(providerId === undefined ? {} : { providerId }),
-      })) as { error?: string }
-      expect(verdict.error).toBe('model-pair-incomplete')
+    for (const hello of [
+      { capabilities: { agentSessionModelSelection: true } },
+      {},
+    ]) {
+      const rig = await makeRig({ hello })
+      for (const [modelId, providerId] of [
+        ['glm-5.3', undefined],
+        [undefined, 'p-1'],
+      ] as const) {
+        const verdict = (await rig.call('cherry_create', {
+          device: 'dev-A',
+          agentId: AGENT_ID,
+          workspaceId: WORKSPACE_ID,
+          ...(modelId === undefined ? {} : { modelId }),
+          ...(providerId === undefined ? {} : { providerId }),
+        })) as { error?: string }
+        // The PAIR check runs first, so the same code answers on a desktop that
+        // could not take a full pair either — the caller's mistake, not the peer's.
+        expect(verdict.error).toBe('model-pair-incomplete')
+      }
+      expect(rig.fake.commandCallsFor('agent.sessions.create')).toHaveLength(0)
     }
-    expect(rig.fake.commandCallsFor('agent.sessions.create')).toHaveLength(0)
   })
 
   it('#421k MODEL_UNAVAILABLE is reported, not swallowed', async () => {
     const rig = await makeRig({
       hello: { capabilities: { agentSessionModelSelection: true } },
-      agent: { refuseModel: true },
+      agent: { refuseModel: { modelId: 'gone', providerId: 'p-1' } },
     })
     const answer = (await rig.call('cherry_create', {
       device: 'dev-A',

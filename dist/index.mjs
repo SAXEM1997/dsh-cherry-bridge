@@ -8247,21 +8247,6 @@ var RunAbortedError = class extends Error {
 	}
 };
 /**
-* The six read tools — and, below them, the WHOLE sixteen-tool `cherry_*`
-* family THIS CLASS defines: six READ-ONLY tools (Task 8), the read-only
-* scheduled-task face (#381), six INTERACTIVE ones (Task 9) and two MANAGEMENT
-* ones (Task 10), plus the registration framework they all share. Kept as one
-* class (rather than per-face closures) so the per-session and per-device state
-* the later faces add has an obvious home.
-*
-* SIXTEEN is the count for THIS CLASS, not for the plugin: `cherry_subagent` is
-* the seventeenth governed name and is defined in `subagentTool.ts`, outside this
-* class. Keep the two numbers apart — the family list in
-* {@link CHERRY_TOOL_NAMES} and the governed list in {@link cherryScopeToolNames}
-* are asserted against each other, and a header that counts one as the other
-* describes a list the code below does not build.
-*/
-/**
 * The model a NEW session may name (#421): the 2.2.5 desktop takes an optional
 * `{modelId, providerId}` on `agent.sessions.create`.
 *
@@ -8273,6 +8258,13 @@ var RunAbortedError = class extends Error {
 * Returns `{}` when the caller named no model — the unchanged behaviour every
 * older desktop keeps.
 */
+/**
+* The one wording both refusals use, so two error paths do not carry two
+* near-copies that drift apart.
+*/
+function MODEL_SELECTION_UNSUPPORTED_MESSAGE() {
+	return "this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); omit `modelId`/`providerId` to create the session on its default model.";
+}
 function sessionModelArgument(args, limits) {
 	const modelId = optionalString(args["modelId"]);
 	const providerId = optionalString(args["providerId"]);
@@ -8283,7 +8275,7 @@ function sessionModelArgument(args, limits) {
 	};
 	if (limits.modelSelection !== true) return {
 		error: "model-selection-unsupported",
-		message: "this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); omit `modelId`/`providerId` to create the session on its default model"
+		message: MODEL_SELECTION_UNSUPPORTED_MESSAGE()
 	};
 	return { model: {
 		modelId,
@@ -8307,6 +8299,21 @@ function modelUnavailableVerdict(error, model) {
 		message: `the desktop no longer offers ${model.providerId}/${model.modelId}; list the models again and pick another`
 	};
 }
+/**
+* The six read tools — and, below them, the WHOLE sixteen-tool `cherry_*`
+* family THIS CLASS defines: six READ-ONLY tools (Task 8), the read-only
+* scheduled-task face (#381), six INTERACTIVE ones (Task 9) and two MANAGEMENT
+* ones (Task 10), plus the registration framework they all share. Kept as one
+* class (rather than per-face closures) so the per-session and per-device state
+* the later faces add has an obvious home.
+*
+* SIXTEEN is the count for THIS CLASS, not for the plugin: `cherry_subagent` is
+* the seventeenth governed name and is defined in `subagentTool.ts`, outside this
+* class. Keep the two numbers apart — the family list in
+* {@link CHERRY_TOOL_NAMES} and the governed list in {@link cherryScopeToolNames}
+* are asserted against each other, and a header that counts one as the other
+* describes a list the code below does not build.
+*/
 var CherryToolEngine = class {
 	#deps;
 	/**
@@ -9240,13 +9247,22 @@ var CherryToolEngine = class {
 					params
 				};
 				const resume = this.#listResume(args["cursor"], binding);
-				const page = await this.#aggregate(connection, "agent.models.list", params, (result) => ({
-					...arrayOf(result["items"]),
-					nextCursor: result["nextCursor"]
-				}), {
-					limit: aggregateLimit(args["limit"]),
-					...resume === void 0 ? {} : { resume }
-				});
+				let page;
+				try {
+					page = await this.#aggregate(connection, "agent.models.list", params, (result) => ({
+						...arrayOf(result["items"]),
+						nextCursor: result["nextCursor"]
+					}), {
+						limit: aggregateLimit(args["limit"]),
+						...resume === void 0 ? {} : { resume }
+					});
+				} catch (error) {
+					if (!isMethodNotFound(error)) throw error;
+					return {
+						error: "model-selection-unsupported",
+						message: MODEL_SELECTION_UNSUPPORTED_MESSAGE() + " The peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop."
+					};
+				}
 				return this.#listPage(page, binding);
 			}
 		});
