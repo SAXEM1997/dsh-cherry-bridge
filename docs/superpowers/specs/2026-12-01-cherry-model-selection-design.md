@@ -78,3 +78,24 @@
 - `providerName` / `name` 之外的展示字段；不做名字到 id 的解析。
 - 配置项默认模型（`SubagentConfig.model` 之类）。
 - `--provenance` / OIDC trusted publishing（与本功能无关，仍单独决定）。
+
+## 7. 修订（2026-12-01，实施中发现）
+
+**D5 被推翻。** `cherry_subagent` 的模型无法「每次调用传参」：模型只能经 DSH 子智能体接缝
+（`startActivation` → `provider.start`）到达 provider，而接缝的 `ResolvedSubagentStartRequest`
+只声明 `cwd`，没有 per-call 通道。宿主当前把 spec 的未知字段 `...request` 展开传给 `start()`
+（`@deepseek-ai/dsh-subagent` `lib/index.js:1599-1613`），所以技术上可以「借道」，但这是**未声明
+行为**：宿主一旦改成逐字段构造，模型就会静默回退到桌面默认，而协议不报告会话的模型，客户端
+**无法验证**它是否生效——正是本仓库禁止的静默失真。因此不采用。
+
+**替代路线（D11/D12）：**
+
+| # | 决策点 | 结论 | 依据 |
+| --- | --- | --- | --- |
+| D11 | 委派的模型 | 本轮**不做** per-call；改为**配置里的默认模型**（设置页可配），由 provider 自己读，端到端可控 | 用户 2026-12-01 裁决：「选 A 的同时考虑界面做一个可配的默认值」；配置不经过接缝，无未声明依赖 |
+| D12 | 默认模型遇到老桌面 | **跳过并如实上报**：不发送 `model`，回答里带 `modelSkipped: 'model-selection-unsupported'` | 默认值是便利而非指令；拒绝对老桌面用户等于配置一开就不能用。但「用了默认而不是你配的」必须可见 |
+
+per-call 的 `cherry_subagent` 模型选择单独开 issue，等宿主提供受支持的通道。
+
+**本轮范围收敛为**：`cherry_models`、`cherry_create` 的 `modelId`/`providerId`
+（两臂均已实现并变异验证）。配置默认模型与设置页字段作为下一批，单独分支与 PR。
