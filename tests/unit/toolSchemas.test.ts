@@ -44,12 +44,13 @@ const MANAGEMENT_TOOLS = ['cherry_pair', 'cherry_unpair'] as const
 /** The complete `cherry_*` registry, in registration order. */
 const ALL_TOOLS = [...READ_TOOLS, ...INTERACTIVE_TOOLS, ...MANAGEMENT_TOOLS] as const
 
-/** Just the six read-only definitions THIS suite owns. */
+/** Just the seven read-only definitions THIS suite owns. */
 function registerReadOnly(): CherryToolDefinition[] {
   return registerAll().filter((definition) => (READ_TOOLS as readonly string[]).includes(definition.name))
 }
 
-describe('tool parameter schemas: the six read-only tools', () => {  it('registers exactly the six read-only tools, each with a literal object-root schema', () => {
+describe('tool parameter schemas: the seven read-only tools', () => {
+  it('registers exactly the seven read-only tools, each with a literal object-root schema', () => {
     // Task 9 widened the registry; this suite's subject is its own six, which
     // Task 8 registers FIRST and in this order.
     const definitions = registerReadOnly()

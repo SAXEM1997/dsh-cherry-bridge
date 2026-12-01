@@ -504,7 +504,7 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   refused remainder yields no token at all — `truncated` already says the
   walk was cut, and the remedy then follows the REASON rather than the absence:
   a `'limit'` stop answers to a wider `limit` only where the caller owns that
-  ceiling (`cherry_read` and the five list tools — a WAIT answer's `'limit'` is
+  ceiling (`cherry_read` and the six list tools — a WAIT answer's `'limit'` is
   its own fixed message allowance, so `cherry_read` is the way further), an
   `'aggregate-bytes'` stop is that answer's own output budget (more round trips,
   same budget), a `'safety-bound'` stop is an internal circuit breaker a caller
@@ -762,8 +762,8 @@ and display-name prefixes (one filter, store order, deduplicated by `deviceId`)
 `candidates`). `cherry_devices` returns either verdict as a structured result;
 every other tool **throws** when nothing matches. A quarantined archive
 (`archive-quarantined`) outranks all of this. `tests/unit/toolDeviceDocSync.test.ts`
-pins the selector clause in every tool schema — 16 tools take a `device`
-selector, `cherry_pair` does not.
+pins the selector clause in every tool schema — 15 of the 16 tools take a
+`device` selector, `cherry_pair` does not.
 
 ### Scope: hiding, not refusing
 

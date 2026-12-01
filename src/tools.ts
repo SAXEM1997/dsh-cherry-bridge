@@ -42,10 +42,10 @@ import { failureText } from './text.js'
 import type { AgentCursor } from '@cherrystudio/remote-protocol/agent'
 
 /**
- * The plugin's tool face: the complete sixteen-tool `cherry_*` family — six
- * READ-ONLY tools (Task 8), the read-only scheduled-task face (#381), six
- * INTERACTIVE ones (Task 9) and two MANAGEMENT ones (Task 10) — plus the
- * registration framework they all share.
+ * The plugin's tool face: the complete sixteen-tool `cherry_*` family — seven
+ * READ-ONLY tools (Task 8's six plus `cherry_models`), the read-only
+ * scheduled-task face (#381), six INTERACTIVE ones (Task 9) and two MANAGEMENT
+ * ones (Task 10) — plus the registration framework they all share.
  *
  * Three disciplines run through every tool:
  *
@@ -2784,9 +2784,10 @@ function modelUnavailableVerdict(
 
 /**
  * The six read tools — and, below them, the WHOLE sixteen-tool `cherry_*`
- * family THIS CLASS defines: six READ-ONLY tools (Task 8), the read-only
- * scheduled-task face (#381), six INTERACTIVE ones (Task 9) and two MANAGEMENT
- * ones (Task 10), plus the registration framework they all share. Kept as one
+ * family THIS CLASS defines: seven READ-ONLY tools (Task 8's six plus
+ * `cherry_models`), the read-only scheduled-task face (#381), six INTERACTIVE
+ * ones (Task 9) and two MANAGEMENT ones (Task 10), plus the registration
+ * framework they all share. Kept as one
  * class (rather than per-face closures) so the per-session and per-device state
  * the later faces add has an obvious home.
  *
