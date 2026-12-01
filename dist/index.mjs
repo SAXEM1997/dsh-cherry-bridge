@@ -6569,6 +6569,13 @@ function defaultModelOf(raw, problems) {
 	const pair = value;
 	const modelId = optionalText(pair, "modelId", problems, "defaultModel.modelId");
 	const providerId = optionalText(pair, "providerId", problems, "defaultModel.providerId");
+	if (modelId === void 0 && providerId === void 0) {
+		problems.push({
+			code: "model-pair-incomplete",
+			field: "defaultModel"
+		});
+		return;
+	}
 	if (modelId === void 0 || providerId === void 0) {
 		if (modelId === void 0 && pair["modelId"] === void 0 && providerId !== void 0) problems.push({
 			code: "model-pair-incomplete",
@@ -8469,9 +8476,11 @@ var CherryToolEngine = class {
 	#tasksUnsupported = /* @__PURE__ */ new WeakSet();
 	/**
 	* Connections already told that their operator's `defaultModel` cannot be
-	* honoured (#426). ONE warn per connection: a delegation loop would otherwise
-	* repeat the same sentence on every run, and the fact cannot change while the
-	* connection lives.
+	* honoured (#426). ONE warn per pooled connection: a delegation loop would
+	* otherwise repeat the same sentence on every run. Deliberately NOT cleared on
+	* reconnect (unlike `#tasksUnsupported`, whose latch withholds a FEATURE): a
+	* suppressed log line costs nothing, and clearing this one would re-warn on
+	* every drop of a flapping link.
 	*/
 	#modelSkipWarned = /* @__PURE__ */ new WeakSet();
 	/**
@@ -13056,13 +13065,11 @@ function arrayOf(value) {
 	};
 }
 /**
-* One agent row off the wire as the settings page's dropdown row (#260).
+* One model row off the wire, projected for the picker (#426).
 *
-* A row with no usable `agentId` is DROPPED rather than labelled: an id-less
-* agent can be neither selected nor saved, and inventing one would put a target
-* on the page that no save could ever honour. A row with an id but no `name` is
-* KEPT and reported nameless — the page falls back to the id, which is exactly
-* what an operator would have typed by hand.
+* A row without BOTH ids is dropped: `sessions.create` cannot name half a
+* model, so such a row is not a candidate — the same rule the create call
+* enforces. `name`/`providerName` are presentation only and stay optional.
 */
 function projectModelOptions(items) {
 	const rows = [];
@@ -13081,6 +13088,15 @@ function projectModelOptions(items) {
 	}
 	return rows;
 }
+/**
+* One agent row off the wire as the settings page's dropdown row (#260).
+*
+* A row with no usable `agentId` is DROPPED rather than labelled: an id-less
+* agent can be neither selected nor saved, and inventing one would put a target
+* on the page that no save could ever honour. A row with an id but no `name` is
+* KEPT and reported nameless — the page falls back to the id, which is exactly
+* what an operator would have typed by hand.
+*/
 function projectTargetAgents(items) {
 	const rows = [];
 	for (const item of items) {
