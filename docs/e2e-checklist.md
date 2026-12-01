@@ -471,16 +471,25 @@ http://127.0.0.1:23023/cherry-remote/api/scope`（宿主换过端口就换端口
 
 ### 0.5.0 补充（#426 · 委派默认模型）
 
-同一装机版本（0.4.4）也没有 `subagent.json` 的 `defaultModel` 与 `/subagent/models`，
-所以这一项同样只有 loopback fake 与 jsdom 覆盖：
+**协议面已于 2026-12-01 用真机验证**（桌面端 ISV-ZYX 2.2.5）：走的是仓库里的
+`DeviceConnection` + `CherryToolEngine` 直连 `10.6.0.4:23333`，不是插件进程内的那一条
+（装机版本仍是 0.4.4，宿主不重启就加载不到新代码）。因此这一节的结论分两层：
 
 | 项 | 结果 | 观测 |
 | --- | --- | --- |
-| 设置页选「委派默认模型」→ 保存 | **未真机验证** | `⑪a`/`⑪d` 覆盖「选中的写入 / 清空即删除」；真机需装机后确认 `/subagent` 回显 `defaultModel` |
-| 支持能力的桌面收到 `model` | **未真机验证** | `#426a`（fake 断言 `agent.sessions.create` 带该对）；真机需在桌面会话里确认用的是它 |
-| 老桌面跳过 + 一条 warn | **未真机验证** | `#426b`（零 `model`、委派仍完成、只有一条 warn）；需要一台 ≤2.2.3 的桌面才能实测 |
-| 半对配置 → `model-pair-incomplete` | **未真机验证** | `⑫a` 只覆盖页面渲染；解析器由 `tests/unit/subagentConfig.test.ts` 覆盖 |
-| 首次可验证时机 | 安装含 #426 的构建后 | 选模型 → 委派一次 → 桌面端会话确认模型；另需一台旧桌面补「跳过」路径 |
+| hello 广告 `agentSessionModelSelection` | **真机通过** | `{"modelSelection":true,"pageItems":100}` |
+| `agent.models.list`（引擎 `listModels`） | **真机通过** | 真实目录：K3 / Kimi For Coding / GLM 5.3 Flash / Qwen3.8 Flash / deepseek-flash …，投影只含 `modelId`/`providerId`/`name`/`providerName` |
+| `cherry_create` 带 `model` 对 | **真机通过** | `status: "applied"`，会话 `265c5d24-…` 建立；回执不含 `MODEL_UNAVAILABLE` |
+| 桌面**真的校验**这个键 | **真机通过（决定性）** | 不存在的对 `not-a-real-model/not-a-real-provider` 被拒：`status:"rejected"`、`reason:"MODEL_UNAVAILABLE"`、`Selected session model is no longer available`。若桌面忽略 `model`，这一发会成功建会话 |
+| `cherry_models` 工具面 | **真机通过** | `search: "glm"` 得到 4 条（GLM 5.3 Flash / GLM 5.4 / GLM-5.2 / glm-5.3），`truncated: false` |
+| 设置页选「委派默认模型」→ 保存 | **未真机验证** | 装机 0.4.4 没有该字段与 `/subagent/models`；`⑪a`/`⑪d` 只覆盖 jsdom 层的写入/清空 |
+| 老桌面跳过 + 一条 warn | **未真机验证** | 只有一台 2.2.5；`#426b` 是 loopback fake 的答案。需要一台 ≤2.2.3 才能实测 |
+| 半对配置 → `model-pair-incomplete` | **未真机验证** | 解析器由 `tests/unit/subagentConfig.test.ts` 覆盖，页面由 `⑫a` 覆盖；真机要等装机后读 `/subagent` |
+| 会话**确实跑在该模型上** | **无法经协议断言** | `agent.sessions.get` 与会话摘要都没有 model 字段（0.10.0 schema），所以「桌面接受了对」是协议层能拿到的全部；是否生效只能在桌面端界面看 |
+| 首次可验证时机 | 装含 #426 的构建并重启宿主 | 另需一台旧桌面补「跳过」路径 |
+
+旁注（与协议无关，但记下当次观测）：本机到 `172.17.14.36:23333` 超时，`10.6.0.4:23333`
+可连；记录只描述当时网络，不是配置结论。
 
 ## 第三部分：诊断与发布核对
 
