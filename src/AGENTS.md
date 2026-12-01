@@ -21,14 +21,10 @@ Pinned at **exact versions**, no `^`, with contract assertions on the pins:
 | `ws` | `8.22.0` |
 | `zod` | `4.3.4` |
 
-Desktop 2.2.2 ships 0.8.0 / 0.2.6; 2.1.8–2.1.10 ship 0.7.0 / 0.2.5, and the wire
-we use is identical in both — 0.8.0 only ADDS `agent.tasks.*`, and transport
-0.2.6 differs by its licence header alone (#381 keeps the transport pin).
-Upgrading either protocol package means re-running
-`tests/contract/contract.test.ts` against schema drift — the suite models the
-**six behavioral differences** between our loopback fake peer and a real
-desktop, each mapped to a manual step
-in [`docs/e2e-checklist.md`](../docs/e2e-checklist.md).
+Desktop 2.2.5 ships 0.10.0 / 0.2.8; 2.2.2 ships 0.8.0 / 0.2.6; 2.1.8–2.1.10
+ship 0.7.0 / 0.2.5 — the wire is identical in all three (per-version surfaces:
+the range table below; neither 0.2.6 nor 0.2.8 changes JS, and #381 keeps the
+transport pin). 2.2.5 smoke: e2e checklist, 0.4.4.
 
 **Wire budget (from `remoteLimits` in the protocol package):**
 
@@ -964,22 +960,23 @@ refuse; (3) `Origin` present and not same-origin with `Host` → refuse;
 - `node_modules/@cherrystudio/remote-protocol` / `remote-transport` are the
   protocol schema source of truth for what we send and decode.
 
-**Verified desktop range: 2.1.4 → 2.2.2.** mDNS, protocol versions (`[1]`) and
-Noise saw **zero changes**; 2.2.1 is the first release to REGISTER the five
-`agent.tasks.*` handlers and 2.2.2 only stamps 0.8.0 / 0.2.6 behind them;
-pairing only ADDED the v3 QR arm (below). Notable faces:
+**Verified desktop range: 2.1.4 → 2.2.5.** mDNS, protocol versions (`[1]`) and
+Noise saw **zero changes**; 2.2.1 first REGISTERS the five `agent.tasks.*`
+handlers, 2.2.2 stamps 0.8.0 / 0.2.6 behind them, 2.2.5 lifts the packages to
+0.10.0 / 0.2.8 additively; pairing only ADDED the v3 QR arm. Notable faces:
 
 | Upstream change | Impact |
 | --- | --- |
-| 2.1.5 `connection.hello` adds `agentUploadsVersion` / `agentUploadChecksum` / `agentAttachmentSelections` and 5 `agentUpload*` limits | Additive: hello has no strict validation, limits are read by name |
+| 2.1.5 hello adds `agentUploadsVersion` / `agentUploadChecksum` / `agentAttachmentSelections` + 5 `agentUpload*` limits | Additive: hello is loose, limits read by name |
 | 2.1.5 record framing adds a binary marker (first byte `1`) for upload chunks | Additive: JSON records unchanged; upload chunks are the one binary frame |
 | 2.1.5 attachments project as `{kind: 'file', name, ref}` | Default metadata-only; `includeImages` fetches accepted images (#307) |
 | 2.1.5 `agent.messages.send` requires non-empty trimmed `text` | `cherry_send` rejects blank text WITHOUT attachments as `text-empty` |
 | `agent.content.read` relaxed to 512/s | Our 32/s shared budget is unchanged; the content tier exists for throughput, not for the ceiling |
 | 2.1.5 keychain-less Linux stores the identity as plaintext 0600; identity is never regenerated | Upgrades need **no re-pairing** |
-| 2.1.7 raises the shared allowance to 256/s and refuses an over-budget request (`RATE_LIMITED` + `retryAfterMs`) instead of closing 1011 | No schema change; our 32/s default already sits far below it |
-| 2.1.8: v3 pairing QR (`bc570d2b9`, PR #21387) — `pairingQrSchema` v2|v3 with custom host/port/security `endpoints`, tightened IPv6; paged message summaries (`54736dc9`/`8bf2fe28d`, PR #21992) advertised by the `agentMessageSummariesVersion` hello capability; server `PAGE_ITEM_BYTES = 62_279` per-item budget | Pairing consumes the published union (#124); summaries are consumed behind the hello capability (#105); a byte-budgeted page may come back SHORTER, which our walk already follows |
-| 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain changed (`16d9487a9`, PR #22593) — `this.writes` keeps its links resolved, so one rejected send no longer makes every later send skip `channel.write`; every other remote-access file and both protocol packages are byte-identical to 2.1.8 | No client change: our answers never depend on the notification stream (list snapshots are the authority), and our own serialized queue (`SecondWindowRateLimiter`) cannot reject |
+| 2.1.7 lifts the shared allowance to 256/s; over-budget is `RATE_LIMITED` + `retryAfterMs`, not a 1011 close | No schema change; our 32/s default is far below |
+| 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — `pairingQrSchema` v2|v3 with custom host/port/security `endpoints`, tightened IPv6; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` hello bit; server `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the hello bit (#105); a byte-budgeted page may be SHORTER, which our walk already follows |
+| 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones; the rest is byte-identical to 2.1.8 | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
+| 2.2.5: packages `0.8.0` / `0.2.6` → `0.10.0` / `0.2.8`; 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` hello bit and `MODEL_UNAVAILABLE`; server-side, disconnects drop a session's attachment selections and idle sessions are reaped after 60 s | Invisible to us: we send no `model`, `HelloResult` ignores unknown bits, and a retry re-prepares. A model picker MUST gate on the hello bit — `sessions.create` is strict, so ≤2.2.3 rejects the key |
 | `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
 
 **Traps in the official app (a cautionary list, not a spec).**
