@@ -762,8 +762,8 @@ and display-name prefixes (one filter, store order, deduplicated by `deviceId`)
 `candidates`). `cherry_devices` returns either verdict as a structured result;
 every other tool **throws** when nothing matches. A quarantined archive
 (`archive-quarantined`) outranks all of this. `tests/unit/toolDeviceDocSync.test.ts`
-pins the selector clause in every tool schema — 16 tools take a `device`
-selector, `cherry_pair` does not.
+pins the selector clause in every tool schema — 15 of the 16 tools take a
+`device` selector, `cherry_pair` does not.
 
 ### Scope: hiding, not refusing
 
