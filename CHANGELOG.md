@@ -22,6 +22,36 @@ identical across the range. Sections written before this
 convention do not carry the line; both READMEs state the same range for readers
 who never open this file.
 
+## v0.5.1 (2026-12-01)
+
+**中文**
+
+本版只修设置页模型选择器的一处文案，插件行为未变。读不到模型列表时，选择器此前复用「目标」那一套措辞，
+显示「取不到可选目标（code），可以继续手工填写」：名词是目标的，而「手工填写」在模型这里是空的——该控件
+是下拉，没有手填入口；且最常见的失败码（已存 agent 被删或改名后的 `peer-refused`）正落在这句上。现在选择器
+按码给模型自己的句子，三种常见码各说各的原因与可行做法，其余码只承诺「可先用桌面默认委派」。工具、配置
+形状、协议 pin（`0.10.0` / `0.2.5`）与兼容范围（2.1.4 – 2.2.5）均未变，服务端无改动。
+
+**变更**
+
+- #433 模型选择器改用按码的模型文案，不再复用目标的「可以继续手工填写」；补两个用例，并把 0.5.0 装机真机结果与这处缺陷记入 e2e 清单。
+
+**English**
+
+This release changes one sentence on the settings page's model picker; plugin behaviour is unchanged.
+When the model list cannot be read, the picker reused the targets wording — "could not read the
+targets ({code}); you can still type them by hand" — whose noun is the targets' and whose remedy is
+empty here: the control is a `<select>` with no free-text arm. The most common failure code (a stored
+`agentId` that was renamed or deleted answers `peer-refused`) lands on exactly that sentence. The
+picker now answers by code in its own words: the three common codes name their cause and a remedy the
+page can offer, and every other code promises only the desktop default. Tools, configuration shape,
+the protocol pins (`0.10.0` / `0.2.5`) and the verified range (2.1.4 – 2.2.5) are unchanged, and no
+server code moved.
+
+**Changes**
+
+- #433 gives the model picker code-based model wording instead of the targets' "type them by hand" sentence, adds two cases, and records the installed-0.5.0 real-machine results (including this defect) in the e2e checklist.
+
 ## v0.5.0 (2026-12-01)
 
 **中文**
