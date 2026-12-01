@@ -451,6 +451,24 @@ http://127.0.0.1:23023/cherry-remote/api/scope`（宿主换过端口就换端口
 - **`agentSessionModelSelection` 能力位**：`HelloResult` 不读它，诊断里看不到它。
 - **配对、交互应答、多设备、上传续传、重连判别**：未重跑，不在本轮改动面上。
 
+### 0.5.0（2026-12-01 · 会话级模型选择 · 桌面端 ISV-ZYX 2.2.5）
+
+> **本轮的真机部分没有跑成，原因记录在这里**，避免把 loopback fake 的绿读成真机的绿。
+>
+> 1. **装机版本不含该功能**：`/dsh-home/profiles/web/node_modules/dsh-cherry-bridge` 是 **0.4.4**，
+>    没有 `cherry_models`，也没有 `cherry_create` 的 `modelId`/`providerId`；宿主在 06:33 启动，
+>    工具表在启动时固定，所以本会话里的 `cherry_*` 走不到新代码。
+> 2. **沙箱内无法直连桌面**：用本分支的 `DeviceConnection` 直接拨 `10.6.0.4` / `172.17.14.36:23333`
+>    报 `AllHostsUnreachableError: connect to 172.17.14.36:23333 timed out`；同一时刻插件的宿主进程
+>    （沙箱外）对同一设备是 `connected`。所以「绕过插件直连验证协议」这条路在本机不可用。
+
+| 项 | 结果 | 观测 |
+| --- | --- | --- |
+| `agent.models.list` | **未真机验证** | 见上两条；契约/集成层由 loopback fake 覆盖（`#421c/#421f/#421g/#421l`） |
+| `sessions.create` 带 `model` | **未真机验证** | 同上（`#421i`）；旧桌面拒绝路径同样只有 fake（`#421h`、`#421j`） |
+| `MODEL_UNAVAILABLE` | **未真机验证** | fake 注入（`#421k`），真机需一个已被下架的模型才触发 |
+| 首次可验证时机 | 安装含本改动的构建后 | 新版本装好后至少跑一次：列模型 → 指定模型建会话 → 发送 → 读回；旧桌面（≤2.2.3）的 `model-selection-unsupported` 仍只有在有旧桌面时才能补 |
+
 ## 第三部分：诊断与发布核对
 
 - [ ] `GET /cherry-remote/api/diagnostics` 返回设备状态/连接统计/最近错误摘要，
