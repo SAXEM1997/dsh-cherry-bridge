@@ -45,8 +45,8 @@ is `min(negotiated pageItems, clamp)`.
 **Upstream context (#21854, shipped in 2.1.8).** A `PAGE_ITEM_BYTES` byte budget
 (62,279) was added to every paged `agent.*.list` face (`pageOf` truncates,
 `queryPage` re-queries a keyset page at a halved limit); an item that cannot fit
-raises `RESOURCE_EXHAUSTED`. No release through 2.1.7 carries it, so deployed
-peers mostly page by count alone and the clamps stay.
+raises `RESOURCE_EXHAUSTED`. No release through 2.1.7 carries it, so the clamps
+stay.
 
 Follow-up [`#21951`](https://github.com/CherryHQ/cherry-studio/issues/21951):
 an item above the budget **dead-ends the cursor** — it and everything behind it
@@ -762,7 +762,7 @@ and display-name prefixes (one filter, store order, deduplicated by `deviceId`)
 `candidates`). `cherry_devices` returns either verdict as a structured result;
 every other tool **throws** when nothing matches. A quarantined archive
 (`archive-quarantined`) outranks all of this. `tests/unit/toolDeviceDocSync.test.ts`
-pins the selector clause in every tool schema — 15 tools take a `device`
+pins the selector clause in every tool schema — 16 tools take a `device`
 selector, `cherry_pair` does not.
 
 ### Scope: hiding, not refusing

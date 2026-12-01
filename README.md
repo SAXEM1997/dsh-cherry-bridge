@@ -23,7 +23,7 @@ Codex 的子智能体同一路数——把任务交给子 agent 执行，结果�
 
 ```mermaid
 flowchart TB
-    T["DSH 会话<br/>15 个 cherry_* 工具"] --> P
+    T["DSH 会话<br/>16 个 cherry_* 工具"] --> P
     W["设置页<br/>设备 · 配对 · 启用范围"] --> P
     P["dsh-cherry-bridge<br/>连接池 · 订阅缓存 · 作用域"]
     P <-->|"ws:// · Noise XX"| C["Cherry Studio 桌面端<br/>二维码配对 · 审批"]

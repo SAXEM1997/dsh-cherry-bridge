@@ -27,7 +27,7 @@ text — with **the child running on a Cherry Studio desktop agent** instead. Se
 
 ```mermaid
 flowchart TB
-    T["DSH sessions<br/>15 cherry_* tools"] --> P
+    T["DSH sessions<br/>16 cherry_* tools"] --> P
     W["Settings page<br/>devices · pairing · scope"] --> P
     P["dsh-cherry-bridge<br/>pool · subscriptions · scope"]
     P <-->|"ws:// · Noise XX"| C["Cherry Studio desktop<br/>QR pairing · approvals"]

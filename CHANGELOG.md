@@ -11,7 +11,7 @@ Every release section states the Cherry Studio **desktop** range it was verified
 against; the range for the current tree is **2.1.4 – 2.2.5** (the `v3` pairing QR
 needs 2.1.8+, the `v2` QR works from 2.1.4). 2.2.2 and 2.2.5 are covered by the
 0.4.0 and 0.4.4 smokes in `docs/e2e-checklist.md`, not by a full walk. This tree
-pins `@cherrystudio/remote-protocol` **0.8.0** with the transport at **0.2.5**:
+pins `@cherrystudio/remote-protocol` **0.10.0** with the transport at **0.2.5**:
 desktop 2.2.5 ships 0.10.0 / 0.2.8, 2.2.2 ships 0.8.0 / 0.2.6, 2.1.8–2.1.10 ship
 0.7.0 / 0.2.5; 0.8.0 only ADDS `agent.tasks.*` over 0.7.0, 0.10.0 only ADDS
 `agent.models.list`, the optional `model` on `agent.sessions.create` and one hello

@@ -10,7 +10,7 @@ import { properties, registerAll, toolOf } from '../helpers/cherryRegistry.js'
  *
  * Task 8 pinned the six read-only tools by SELECTING them out of a registry
  * Task 9 had already widened. Task 10④ owns the full-set assertion, so the file
- * now states the COMPLETE 15-tool contract in one place — the brief's §7-1
+ * now states the COMPLETE 16-tool contract in one place — the brief's §7-1
  * 「工具参数 schema 校验」 — including the three parameters a caller cannot get
  * wrong without the peer refusing the call: `cherry_respond`'s required
  * `interactionId` with its `decision|response` exclusivity, `cherry_cancel`'s
@@ -252,10 +252,10 @@ describe('tool parameter schemas: the six read-only tools', () => {  it('registe
 })
 
 // ---------------------------------------------------------------------------
-// Task 10④: the full 15-tool set
+// Task 10④: the full 16-tool set
 // ---------------------------------------------------------------------------
 
-describe('tool parameter schemas: the complete 15-tool registry (Task 10④)', () => {
+describe('tool parameter schemas: the complete 16-tool registry (Task 10④)', () => {
   it('registers exactly the sixteen `cherry_*` tools, in the order M3 documents them', () => {
     expect(registerAll().map((definition) => definition.name)).toEqual([...ALL_TOOLS])
   })
