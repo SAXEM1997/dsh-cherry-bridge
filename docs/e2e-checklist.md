@@ -469,6 +469,19 @@ http://127.0.0.1:23023/cherry-remote/api/scope`（宿主换过端口就换端口
 | `MODEL_UNAVAILABLE` | **未真机验证** | fake 注入（`#421k`），真机需一个已被下架的模型才触发 |
 | 首次可验证时机 | 安装含本改动的构建后 | 新版本装好后至少跑一次：列模型 → 指定模型建会话 → 发送 → 读回；旧桌面（≤2.2.3）的 `model-selection-unsupported` 仍只有在有旧桌面时才能补 |
 
+### 0.5.0 补充（#426 · 委派默认模型）
+
+同一装机版本（0.4.4）也没有 `subagent.json` 的 `defaultModel` 与 `/subagent/models`，
+所以这一项同样只有 loopback fake 与 jsdom 覆盖：
+
+| 项 | 结果 | 观测 |
+| --- | --- | --- |
+| 设置页选「委派默认模型」→ 保存 | **未真机验证** | `⑪a`/`⑪d` 覆盖「选中的写入 / 清空即删除」；真机需装机后确认 `/subagent` 回显 `defaultModel` |
+| 支持能力的桌面收到 `model` | **未真机验证** | `#426a`（fake 断言 `agent.sessions.create` 带该对）；真机需在桌面会话里确认用的是它 |
+| 老桌面跳过 + 一条 warn | **未真机验证** | `#426b`（零 `model`、委派仍完成、只有一条 warn）；需要一台 ≤2.2.3 的桌面才能实测 |
+| 半对配置 → `model-pair-incomplete` | **未真机验证** | `⑫a` 只覆盖页面渲染；解析器由 `tests/unit/subagentConfig.test.ts` 覆盖 |
+| 首次可验证时机 | 安装含 #426 的构建后 | 选模型 → 委派一次 → 桌面端会话确认模型；另需一台旧桌面补「跳过」路径 |
+
 ## 第三部分：诊断与发布核对
 
 - [ ] `GET /cherry-remote/api/diagnostics` 返回设备状态/连接统计/最近错误摘要，

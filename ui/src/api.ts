@@ -19,6 +19,7 @@ import type {
   SubagentClient,
   SubagentResponse,
   SubagentSaveRequest,
+  SubagentModelsResponse,
   SubagentTargetsResponse,
 } from './types'
 
@@ -275,9 +276,26 @@ export async function getSubagentTargets(
   return body as SubagentTargetsResponse
 }
 
-/** The production {@link SubagentClient}: the three same-origin calls above. */
+/**
+ * `GET /subagent/models` — the delegation picker's candidates (#426).
+ *
+ * Same 200-always contract as `targets`: `{models}`, `{unsupported}` or
+ * `{problem}` are all answers. The one 400 is a missing parameter, which is this
+ * page's own bug, not the operator's.
+ */
+export async function getSubagentModels(
+  device: string,
+  agentId: string,
+): Promise<SubagentModelsResponse> {
+  const query = new URLSearchParams({ device, agentId })
+  const body = await request(`${API_BASE}/subagent/models?${query.toString()}`)
+  return body as SubagentModelsResponse
+}
+
+/** The production {@link SubagentClient}: the four same-origin calls above. */
 export const defaultSubagentClient: SubagentClient = {
   get: () => getSubagent(),
   put: (body) => putSubagent(body),
   targets: (device, agentId) => getSubagentTargets(device, agentId),
+  models: (device, agentId) => getSubagentModels(device, agentId),
 }

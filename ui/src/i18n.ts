@@ -274,6 +274,13 @@ const zh: Dict = {
   'subagent.routes.deviceLabel': '第 {index} 条设备（可空）',
   'subagent.routes.workspaceId': '工作区 id（可空）',
   'subagent.routes.workspaceIdLabel': '第 {index} 条工作区 id（可空）',
+  'subagent.model': '委派默认模型',
+  'subagent.model.default': '桌面默认（不指定）',
+  'subagent.model.unsupported': '此桌面不支持会话级模型选择（需要 Cherry Studio 2.2.5+），委派将使用桌面默认模型；已保存的值保留不变',
+  'subagent.model.reselect': '已保存的模型不在当前列表里：桌面可能已下架它，或者选错了设备/智能体',
+  'subagent.model.truncated': '模型列表只显示了前 100 个；要选其余的，请在创建会话时用 modelId/providerId 指定',
+  'subagent.model.unknown': '{id}（当前列表未提供）',
+  'subagent.model.hint': '只影响委派：新会话会用这个模型创建；桌面不支持时跳过并沿用桌面默认。',
   'subagent.timeoutMs': '单次委托超时（毫秒；0 表示不限）',
   'subagent.timeoutHint': '默认 1800000（30 分钟）。',
   'subagent.save': '保存子智能体配置',
@@ -321,6 +328,8 @@ const zh: Dict = {
     '{field} 不能是根目录 /（它只能命中根目录本身，命不中任何子目录；要「所有目录」就别写 routes）',
   'subagent.problem.route-cwd-prefix-relative':
     '{field} 必须是绝对路径（委派的工作目录总是绝对路径，相对前缀匹配不到任何地方）',
+  'subagent.problem.model-pair-incomplete':
+    '{field} 需要同时给出 modelId 与 providerId：协议里没有半个模型，缺一半的两条都不能发给桌面',
   'subagent.problem.cwd-mode-unimplemented':
     '{field} 本期只接受 isolated。shared 需要 DSH 与 Cherry Studio 真的共用同一个文件系统，插件既提供不了也验证不了，所以直接拒绝——子运行始终在它自己的工作区里',
   'shape.string': '字符串',
@@ -552,6 +561,13 @@ const en: Dict = {
   'subagent.routes.deviceLabel': 'Route {index} device (optional)',
   'subagent.routes.workspaceId': 'Workspace id (optional)',
   'subagent.routes.workspaceIdLabel': 'Route {index} workspace id (optional)',
+  'subagent.model': 'Delegation default model',
+  'subagent.model.default': 'Desktop default (none selected)',
+  'subagent.model.unsupported': 'This desktop cannot choose a model for a session (needs Cherry Studio 2.2.5+); delegations will use its default model, and the saved value is kept',
+  'subagent.model.reselect': 'The saved model is not in this list: the desktop may have retired it, or this is another device/agent',
+  'subagent.model.truncated': 'Only the first 100 models are listed; name any other with modelId/providerId when creating a session',
+  'subagent.model.unknown': '{id} (not offered by this list)',
+  'subagent.model.hint': 'Affects delegations only: a new session is created with this model. A desktop that cannot choose one skips it and uses its default.',
   'subagent.timeoutMs': 'Timeout per delegation (milliseconds; 0 means no bound)',
   'subagent.timeoutHint': 'Default 1800000 (30 minutes).',
   'subagent.save': 'Save the subagent configuration',
@@ -599,6 +615,8 @@ const en: Dict = {
     '{field} must not be the root / (it only matches the root itself, never a directory below it; leave routes out if you mean every directory)',
   'subagent.problem.route-cwd-prefix-relative':
     '{field} must be an absolute path (a delegation’s working directory always is, so a relative prefix matches nowhere)',
+  'subagent.problem.model-pair-incomplete':
+    '{field} needs both modelId and providerId: the protocol has no half-model, and neither half alone can be sent to a desktop',
   'subagent.problem.cwd-mode-unimplemented':
     '{field} accepts only isolated for now. shared would require DSH and Cherry Studio to share one filesystem, which the plugin can neither provide nor verify, so it is refused outright — a child always runs in its own workspace',
   'shape.string': 'a string',

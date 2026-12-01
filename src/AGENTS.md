@@ -49,20 +49,17 @@ raises `RESOURCE_EXHAUSTED`. No release through 2.1.7 carries it, so the clamps
 stay.
 
 Follow-up [`#21951`](https://github.com/CherryHQ/cherry-studio/issues/21951):
-an item above the budget **dead-ends the cursor** — it and everything behind it
-become unreachable via a schema-valid record (`partIds` has no bound) —
-`RESOURCE_EXHAUSTED` calls that permanent condition retryable, and
-`queryPage`'s halving wastes up to half the budget. A peer may therefore
-come back with a page **shorter** than requested while still promising more,
-which our walk already follows (`toolsListWalkCompat.test.ts` T2); it must
-never come back **longer** (`CherryPage.pageOverflow`).
+an item above the budget **dead-ends the cursor** and is reported retryable. A
+peer may therefore come back with a page **shorter** than requested while still
+promising more — our walk follows that (`toolsListWalkCompat.test.ts` T2) — and
+must never come back **longer** (`CherryPage.pageOverflow`).
 
 **Paged summaries (#105).** The hello `agentMessageSummariesVersion` bit is
 stored beside `limits` per hello (absent when unadvertised — no reconnect
 inherits it); ONE helper (`messageListRequest`) serves both message walks and
-sends `partsMode: 'paged'` only at exactly `1`. Parts keep their clamp; only
-the message page widens (to the negotiated `pageItems`); a
-`RESOURCE_EXHAUSTED` with `details.retryable: false` says retrying cannot help.
+sends `partsMode: 'paged'` only at exactly `1`. Parts keep their clamp; the
+message page widens to the negotiated `pageItems`; `RESOURCE_EXHAUSTED` with
+`details.retryable: false` says retrying cannot help.
 
 **Advertised endpoints (#143).** The hello `connectionEndpointsVersion` bit
 (strictly `1`; absent through 2.1.3 — 2.1.4 already answers both the bit and
@@ -782,7 +779,7 @@ pins the selector clause in every tool schema — 15 of the 16 tools take a
   `^24.22.3 || >=26.13.1`), which nobody has run this plugin on: not narrowed,
   so an alpha host satisfies the gate while being unsupported in practice.
 - A throwing condition would fail step PREPARATION
-  (`TOOL_ACTIVATION_FAILED`), so it answers false; 16 calls/step ≈ 3 µs.
+  (`TOOL_ACTIVATION_FAILED`), so it answers false.
 - ONE generation token per judgement round, bumped by its start, `save()` and
   `invalidateDerived()`: a losing round commits nothing (list, map, judgements
   alike). `mount()` has an identity too — a second mount releases the first, a
@@ -820,6 +817,7 @@ listener, no LAN exposure, no separate credentials**:
 | `GET /subagent` | The experiment's document, its `source`, the RUNNING verdict, `pendingRestart` (#233). |
 | `PUT /subagent` | Save it — read-modify-write, `expectedRevision` required (#233). |
 | `GET /subagent/targets` | Dropdown candidates: `?device=<selector>[&agentId=<id>]`. ALWAYS `200`; an unreachable device rides as `{problem:{code,…}}` (#260). |
+| `GET /subagent/models` | Picker's models: `?device=…&agentId=…`. ALWAYS `200`: `{models, truncated?}`, `{unsupported}` or `{problem}` (#426). |
 
 **`/subagent` stores an unusable CONFIG rather than refusing it.** The route
 judges the LOCK and the body's shape; every field verdict belongs to
@@ -830,6 +828,11 @@ profile YAML gets. Its own refusals are `invalid-request` / `missing-expected-re
 provider: the subsystem mounts once per apply, which is why the body reports
 `pendingRestart` (the saved decision versus the running one) instead of claiming
 a hot reload.
+
+`defaultModel` (a `{modelId, providerId}` pair) rides a delegation's
+`agent.sessions.create` ONLY when `limits.modelSelection` is true; without the
+bit the run skips it and warns once per connection, and a half pair is
+`model-pair-incomplete`. `cherry_create` never inherits it (#426).
 
 Device-route refusals (`{error}`; the page branches on the CODE): `forbidden` 403
 (the fence, before routing) · `invalid-request` 400 (malformed body, or a device id
@@ -949,10 +952,9 @@ refuse; (3) `Origin` present and not same-origin with `Host` → refuse;
 - **`.scratch-csa`** (gitignored) — the official Cherry Studio **app**
   (`CherryHQ/cherry-studio-app`), the **same role we play** (protocol *client*).
   Its remote layer is `src/backend/services/remoteAgent/` — "what the official
-  client does" comes from there. v0.5.0–v0.5.4 were byte-identical (tree
-  `16e505fe…`); **v0.5.5** moves the pins to 0.8.0 / 0.2.6 — additive
-  `agent.tasks.*` only, and our wire unchanged (ADR-0001) — SERVED since desktop
-  **2.2.1** (see the range note below).
+  client does" comes from there. **v0.5.5** moves the pins to 0.8.0 / 0.2.6 — additive
+  `agent.tasks.*` only, our wire unchanged (ADR-0001) — SERVED since desktop
+  **2.2.1**.
 - **`_research/cherry-studio`** — the **desktop** source, the protocol **server**
   of record: a shallow `blob:none` clone carrying tags `v2.1.6` (`90b234e`)
   through `v2.2.2`. Diff TREES between tags; attribute a change
@@ -979,12 +981,12 @@ handlers, 2.2.2 stamps 0.8.0 / 0.2.6 behind them, 2.2.5 lifts the packages to
 | 2.1.7 lifts the shared allowance to 256/s; over-budget is `RATE_LIMITED` + `retryAfterMs`, not a 1011 close | No schema change; our 32/s default is far below |
 | 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — `pairingQrSchema` v2|v3 with custom host/port/security `endpoints`, tightened IPv6; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` hello bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the hello bit (#105); a byte-budget page may be SHORTER, which our walk follows |
 | 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones; the rest is byte-identical to 2.1.8 | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
-| 2.2.5: packages `0.8.0` / `0.2.6` → `0.10.0` / `0.2.8`; 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` hello bit and `MODEL_UNAVAILABLE`; server-side, a disconnect drops the session's attachment selections and idle sessions are reaped after 60 s | Invisible to us (no `model`, unknown hello bits ignored, a retry re-prepares). A model picker MUST gate on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key |
+| 2.2.5: packages `0.8.0` / `0.2.6` → `0.10.0` / `0.2.8`; 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` hello bit and `MODEL_UNAVAILABLE` | A model MUST gate on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key; a disconnect also drops the session's attachment selections |
 | `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
 
 **Traps in the official app (a cautionary list, not a spec).**
 
 - Its scope layer honours `details.retryable: false` but has no adaptive page
-  size, so a byte-budget `RESOURCE_EXHAUSTED` never converges at a fixed limit.
-  Our answer is the byte-safe page **clamp**.
+  size, so a byte-budget `RESOURCE_EXHAUSTED` never converges; our answer is the
+  byte-safe page **clamp**.
 

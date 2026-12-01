@@ -18,7 +18,7 @@ import { createSubagentConfigDocument } from '../../src/subagentConfigStore.js'
 import type { SubagentSubsystemStatus } from '../../src/subagentHost.js'
 import { JsonRpcRequestError, RequestTimeoutError } from '../../src/rpc/jsonRpcClient.js'
 import { DeviceUnavailableError, TransportLostError } from '../../src/connection.js'
-import type { SubagentTargetsOutcome } from '../../src/tools.js'
+import type { SubagentModelsOutcome, SubagentTargetsOutcome } from '../../src/tools.js'
 import { LOG_TEXT_MAX } from '../../src/text.js'
 import { asksForScopeKeys } from '../helpers/scopeInjectKeys.js'
 import { applyAssembly, settleIdentity } from '../helpers/applyAssembly.js'
@@ -2161,6 +2161,7 @@ describe('⑩ the experiment’s document (#233)', () => {
       status: (): SubagentSubsystemStatus => ({ state: 'pending', reason: { code: 'disabled' } }),
       // The document routes never read the candidate seam; ⑪ supplies its own.
       targets: () => Promise.reject(new Error('the document routes do not list targets')),
+      models: () => Promise.reject(new Error('the document routes do not list models')),
     }
   }
 
@@ -2175,6 +2176,25 @@ describe('⑩ the experiment’s document (#233)', () => {
       source: 'config',
       status: { state: 'pending', reason: { code: 'disabled' } },
       pendingRestart: false,
+    })
+  })
+
+  it('⑩a′ GET and PUT carry `defaultModel` through unchanged (#426)', async () => {
+    // The pair is a DOCUMENT field, so it must survive the body projection: a
+    // whitelist that has not learned about it would silently drop what the
+    // operator just saved.
+    const PAIR = { modelId: 'glm-5.3', providerId: 'p-1' }
+    mount({ subagent: experiment() })
+    const saved = await call('/subagent', {
+      method: 'PUT',
+      body: JSON.stringify({ ...ENABLED, defaultModel: PAIR, expectedRevision: 0 }),
+    })
+    expect(saved.status).toBe(200)
+    expect(saved.json.subagent).toEqual({ ...ENABLED, defaultModel: PAIR, revision: 1 })
+    expect((await call('/subagent')).json.subagent).toEqual({
+      ...ENABLED,
+      defaultModel: PAIR,
+      revision: 1,
     })
   })
 
@@ -2311,6 +2331,7 @@ describe('⑪ the settings page’s candidate source (#260)', () => {
             SubagentTargetsOutcome
           >
         },
+        models: () => Promise.reject(new Error('this fixture exercises /subagent/targets only')),
       },
     }
   }
@@ -2576,6 +2597,79 @@ describe('⑪ the settings page’s candidate source (#260)', () => {
     // …and the same-origin browser read is admitted, so the fence is a filter
     // rather than a wall.
     expect((await call('/subagent/targets?device=dev-1', { origin: `http://${HOST}` })).status).toBe(200)
+  })
+})
+
+describe('⑫ the delegation picker’s model source (#426)', () => {
+  type ModelSeam = NonNullable<CherryHttpDeps['subagent']>
+
+  function models(
+    answer: unknown,
+  ): { deps: ModelSeam; calls: Array<{ device: string; agentId: string | undefined }> } {
+    const calls: Array<{ device: string; agentId: string | undefined }> = []
+    return {
+      calls,
+      deps: {
+        document: createSubagentConfigDocument({ file: join(dataDir, 'subagent.json'), seed: undefined }),
+        running: () => undefined,
+        status: (): SubagentSubsystemStatus => ({ state: 'pending', reason: { code: 'disabled' } }),
+        targets: () => Promise.reject(new Error('this fixture exercises /subagent/models only')),
+        models: (device, agentId) => {
+          calls.push({ device, agentId })
+          return Promise.resolve(answer) as Promise<SubagentModelsOutcome>
+        },
+      },
+    }
+  }
+
+  it('⑫a answers the listing, keeping only the four projected fields', async () => {
+    const { deps } = models({
+      kind: 'models',
+      models: [
+        { modelId: 'glm-5.3', providerId: 'p-1', name: 'glm-5.3', providerName: 'new-api' },
+        { modelId: 'x', providerId: 'p-2' },
+      ],
+      truncated: true,
+    })
+    mount({ subagent: deps })
+    const { status, json } = await call('/subagent/models?device=dev-1&agentId=agent-7')
+    expect(status).toBe(200)
+    expect(json).toEqual({
+      models: [
+        { modelId: 'glm-5.3', providerId: 'p-1', name: 'glm-5.3', providerName: 'new-api' },
+        { modelId: 'x', providerId: 'p-2' },
+      ],
+      truncated: true,
+    })
+  })
+
+  it('⑫b an old desktop answers `unsupported`, not a problem', async () => {
+    const { deps } = models({ kind: 'unsupported' })
+    mount({ subagent: deps })
+    const { status, json } = await call('/subagent/models?device=dev-1&agentId=agent-7')
+    expect(status).toBe(200)
+    expect(json).toEqual({ unsupported: 'model-selection-unsupported' })
+  })
+
+  it('⑫c a device verdict rides in band as `problem`', async () => {
+    const { deps } = models({ error: 'not-found', device: 'dev-1', known: ['dev-2'] })
+    mount({ subagent: deps })
+    const { status, json } = await call('/subagent/models?device=dev-1&agentId=agent-7')
+    expect(status).toBe(200)
+    expect(json).toMatchObject({ problem: { code: 'not-found' } })
+  })
+
+  it('⑫d both query parameters are required, and the seam is not reached', async () => {
+    const { deps, calls } = models({ kind: 'models', models: [] })
+    mount({ subagent: deps })
+    expect((await call('/subagent/models?agentId=agent-7')).status).toBe(400)
+    expect((await call('/subagent/models?device=dev-1')).status).toBe(400)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('⑫e an assembly with no experiment answers 404 for the whole family', async () => {
+    mount({})
+    expect((await call('/subagent/models?device=dev-1&agentId=agent-7')).status).toBe(404)
   })
 })
 

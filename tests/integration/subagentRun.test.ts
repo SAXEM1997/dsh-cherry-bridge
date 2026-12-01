@@ -14,6 +14,7 @@ import type {
   CherryToolsContext,
   CherryToolsDeps,
 } from '../../src/tools.js'
+import { failureReason } from '../../src/rpc/jsonRpcClient.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
 
@@ -264,6 +265,8 @@ function delegate(
     maxInteractionAbandons?: number
     signal?: AbortSignal
     target?: typeof TARGET
+    /** The operator's configured default model (#426). */
+    defaultModel?: { modelId: string; providerId: string }
     /**
      * The session the delegation created. A delegation makes its OWN session, so
      * a case that has to reach into that session's peer-side state (a
@@ -282,6 +285,7 @@ function delegate(
     maxInteractionAbandons: overrides.maxInteractionAbandons ?? 8,
     signal: overrides.signal ?? new AbortController().signal,
     onSessionCreated: overrides.onSessionCreated,
+    defaultModel: overrides.defaultModel,
   })
 }
 
@@ -654,5 +658,74 @@ describe('a receipt is not a run, and a lost subscription is not an ending (#248
     expect(cancels).toHaveLength(1)
     expect(cancels[0]!['sessionId']).toBe(created)
     expect(cancels[0]!['expectedExecutionId']).toBe(runId)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #426: the operator's default model reaches the create call, and only there.
+// ---------------------------------------------------------------------------
+
+describe('#426 the delegation default model', () => {
+  const DEFAULT_MODEL = { modelId: 'glm-5.3', providerId: 'p-1' }
+
+  it('#426a a capable desktop receives the pair on the create call', async () => {
+    const rig = await makeRig({
+      ...completing('done'),
+      hello: { capabilities: { agentSessionModelSelection: true } },
+    })
+    try {
+      const outcome = await delegate(rig, { defaultModel: DEFAULT_MODEL })
+      expect(outcome.status).toBe('completed')
+      const created = rig.fake.commandCallsFor('agent.sessions.create')
+      expect(created).toHaveLength(1)
+      expect(created[0]!['model']).toEqual(DEFAULT_MODEL)
+    } finally {
+      await rig.stop()
+    }
+  })
+
+  it('#426b an old desktop gets NO model key, still delegates, and is told once', async () => {
+    const rig = await makeRig(completing('done'))
+    const warns: string[] = []
+    const spy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warns.push(args.map((arg) => String(arg)).join(' '))
+    })
+    try {
+      expect((await delegate(rig, { defaultModel: DEFAULT_MODEL })).status).toBe('completed')
+      expect((await delegate(rig, { defaultModel: DEFAULT_MODEL })).status).toBe('completed')
+      const created = rig.fake.commandCallsFor('agent.sessions.create')
+      expect(created).toHaveLength(2)
+      // ABSENT, not `undefined`: a strict-object peer refuses the key at all.
+      for (const params of created) expect(params).not.toHaveProperty('model')
+      // ONE sentence for the connection, not one per delegation.
+      expect(warns.filter((line) => line.includes('delegation default model not applied'))).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+      await rig.stop()
+    }
+  })
+
+  it('#426c a model the desktop refuses FAILS the delegation instead of falling back', async () => {
+    const rig = await makeRig({
+      ...completing('done'),
+      hello: { capabilities: { agentSessionModelSelection: true } },
+      agent: { ...completing('done').agent, refuseModel: { modelId: 'gone', providerId: 'p-1' } },
+    })
+    try {
+      // `runSubagentDelegation` rejects when the session could not be created —
+      // falling back to the desktop default here would run a task on a model the
+      // operator did not choose and could not see.
+      // The peer's CODE is asserted, not only the prose: a caller that has to
+      // distinguish "model retired" from "session refused" reads `reason`, and
+      // the message alone cannot carry that contract.
+      const failure = (await delegate(rig, { defaultModel: { modelId: 'gone', providerId: 'p-1' } }).catch(
+        (error: unknown) => error,
+      )) as Error
+      expect(failure.message).toMatch(/gone/)
+      expect(failureReason(failure)).toBe('MODEL_UNAVAILABLE')
+      expect(rig.fake.commandCallsFor('agent.sessions.create')).toHaveLength(1)
+    } finally {
+      await rig.stop()
+    }
   })
 })

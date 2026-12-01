@@ -374,6 +374,29 @@ export interface SubagentTargetsListing {
   truncated?: SubagentTargetsTruncation
 }
 
+/** One model a new delegation may name, projected for the picker (#426). */
+export interface SubagentModelOption {
+  modelId: string
+  providerId: string
+  name?: string
+  providerName?: string
+}
+
+/**
+ * {@link CherryToolEngine.listModels}'s answer (#426): the picker's candidates,
+ * the device verdict that prevented one, or "this desktop cannot choose at all".
+ *
+ * `unsupported` is a THIRD kind rather than a problem: an old desktop is not a
+ * broken request, and the page renders it as a read-only note beside the field.
+ */
+export type SubagentModelsOutcome =
+  | CherryDeviceNotFound
+  | CherryAmbiguousDevice
+  | CherryArchiveQuarantined
+  | CherryDeviceUnavailable
+  | { readonly kind: 'unsupported' }
+  | { readonly kind: 'models'; readonly models: SubagentModelOption[]; readonly truncated?: boolean }
+
 /**
  * {@link CherryToolEngine.listTargets}'s answer: a candidate listing, or the
  * device verdict that prevented one.
@@ -891,6 +914,16 @@ const PAGE_ITEMS_FALLBACK = 100
 const MESSAGE_SUMMARIES_PAGE_ITEMS = PAGE_ITEMS_FALLBACK
 /** The largest MESSAGE aggregate a caller may ask for; the per-page clamp still applies. */
 const MAX_AGGREGATE_LIMIT = 1000
+
+/**
+ * How many models the settings page's picker asks for (#426).
+ *
+ * A dropdown shows a shortlist; asking for the whole catalogue would page a
+ * list a human cannot scan, and the page still offers manual entry for the rest.
+ * Deliberately NOT `MAX_AGGREGATE_LIMIT`: the picker's bound is about what fits
+ * on a screen, not about the protocol's ceiling.
+ */
+const SUBAGENT_MODEL_PICKER_PAGE = 100
 /**
  * The aggregate `limit` bound as TEXT, for the five parameter descriptions.
  *
@@ -2906,6 +2939,14 @@ export class CherryToolEngine {
    * must not be kept alive by the answer it once gave.
    */
   readonly #tasksUnsupported = new WeakSet<DeviceConnection>()
+
+  /**
+   * Connections already told that their operator's `defaultModel` cannot be
+   * honoured (#426). ONE warn per connection: a delegation loop would otherwise
+   * repeat the same sentence on every run, and the fact cannot change while the
+   * connection lives.
+   */
+  readonly #modelSkipWarned = new WeakSet<DeviceConnection>()
   /**
    * The `maxBytes` one `agent.content.read` slice asks for
    * ({@link CONTENT_READ_MAX_BYTES} in production; injectable so a test can
@@ -3292,6 +3333,39 @@ export class CherryToolEngine {
       listing.truncated = { lists: truncated, reason: agentPage.truncationReason ?? 'safety-bound' }
     }
     return listing
+  }
+
+  /**
+   * The models a delegation may name on one device (#426) — the settings page's
+   * picker source, and NOT a second `cherry_models`: its `limit` IS the picker's
+   * page size, so `truncated` means "more than a dropdown shows" rather than the
+   * protocol ceiling, and `unsupported` is a KIND so the page can show a note
+   * instead of an error.
+   */
+  async listModels(device: string, agentId: string): Promise<SubagentModelsOutcome> {
+    const quarantined = this.#quarantineVerdict()
+    if (quarantined !== undefined) return quarantined
+
+    const resolved = await this.#resolve(device)
+    if (this.#isVerdict(resolved)) return resolved
+    const { connection } = resolved
+    // The gate is the hello BIT, exactly as `cherry_models` has it: a peer
+    // without it rejects `model` outright, so the picker must not offer one.
+    if (connection.limits.modelSelection !== true) return { kind: 'unsupported' }
+
+    const page = await this.#walkModels(connection, { agentId }, {
+      limit: SUBAGENT_MODEL_PICKER_PAGE,
+      maxPerPage: SUBAGENT_MODEL_PICKER_PAGE,
+    })
+    // The bit is authoritative for CREATE; this method is separate and a peer in
+    // between can advertise one without serving the other. Same verdict either
+    // way, so the page shows one note instead of two stories.
+    if (page === undefined) return { kind: 'unsupported' }
+    return {
+      kind: 'models',
+      models: projectModelOptions(page.items),
+      ...(page.truncated ? { truncated: true } : {}),
+    }
   }
 
   /**
@@ -3748,6 +3822,35 @@ export class CherryToolEngine {
   }
 
   /**
+   * The `agent.models.list` walk, shared by `cherry_models` and
+   * {@link CherryToolEngine.listModels} (#426).
+   *
+   * `undefined` means the peer does not serve the method at all (`-32601`, the
+   * shape a desktop between hello-bit and handler table answers). Folding it
+   * HERE is what keeps the two faces from drifting: the tool reports it as
+   * `model-selection-unsupported` with a message, the picker as its `unsupported`
+   * kind, and neither ever surfaces a raw JSON-RPC code.
+   */
+  async #walkModels(
+    connection: DeviceConnection,
+    params: Record<string, unknown>,
+    walk: AggregateWalk<Record<string, unknown>>,
+  ): Promise<CherryPage<Record<string, unknown>> | undefined> {
+    try {
+      return await this.#aggregate(
+        connection,
+        'agent.models.list',
+        params,
+        (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
+        walk,
+      )
+    } catch (error) {
+      if (!isMethodNotFound(error)) throw error
+      return undefined
+    }
+  }
+
+  /**
    * The `agent.workspaces.list` walk plus the page-level `systemWorkspace` flag,
    * shared by `cherry_workspaces` and {@link CherryToolEngine.listTargets}.
    *
@@ -4095,30 +4198,21 @@ export class CherryToolEngine {
         }
         const binding: ListResumeBinding = { method: 'agent.models.list', deviceId: record.deviceId, params }
         const resume = this.#listResume(args['cursor'], binding)
-        let page: CherryPage<Record<string, unknown>>
-        try {
-          page = await this.#aggregate(
-            connection,
-            'agent.models.list',
-            params,
-            (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
-            { limit: aggregateLimit(args['limit']), ...(resume === undefined ? {} : { resume }) },
-          )
-        } catch (error) {
-          // The hello bit is authoritative for the CREATE arm, but the listing
-          // is a method of its own: a peer can advertise selection and still not
-          // serve `agent.models.list` (a build between the two, a proxy that
-          // filters methods). Reporting `-32601` raw would name a JSON-RPC code
-          // instead of the missing capability, so it is folded into the same
-          // verdict the no-bit arm answers — and the message keeps the
-          // inconsistency visible to whoever has to explain it.
-          if (!isMethodNotFound(error)) throw error
+        // The hello bit is authoritative for the CREATE arm, but the listing is
+        // a method of its own: a peer can advertise selection and still not serve
+        // `agent.models.list` (a build between the two, a proxy that filters
+        // methods). `#walkModels` folds `-32601` into the same verdict the no-bit
+        // arm answers — and the message keeps the inconsistency visible.
+        const page = await this.#walkModels(connection, params, {
+          limit: aggregateLimit(args['limit']),
+          ...(resume === undefined ? {} : { resume }),
+        })
+        if (page === undefined) {
           return {
             error: 'model-selection-unsupported',
-            message:
-              modelSelectionUnsupportedMessage(
-                'the peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop.',
-              ),
+            message: modelSelectionUnsupportedMessage(
+              'the peer advertises the bit but does not serve `agent.models.list`; upgrade the desktop.',
+            ),
           } satisfies Record<string, unknown>
         }
         return this.#listPage(page, binding)
@@ -6699,6 +6793,12 @@ export class CherryToolEngine {
     timeoutMs: number
     maxInteractionAbandons: number
     signal: AbortSignal
+    /**
+     * The operator's configured model for delegations (#426). SENT only when this
+     * connection advertised `agentSessionModelSelection`; otherwise the run
+     * proceeds on the desktop default and says so once.
+     */
+    defaultModel?: { modelId: string; providerId: string }
     /** Called the moment the Cherry session exists, before any run starts (D5). */
     onSessionCreated?: (sessionId: string) => void
   }): Promise<CherrySubagentRunOutcome> {
@@ -6731,6 +6831,17 @@ export class CherryToolEngine {
     // docblock). Both workspace branches are explicit — an implicit choice would
     // write into a workspace the operator never named.
     const title = input.label ?? input.text.trim().slice(0, SUBAGENT_TITLE_FALLBACK_CHARS).trim()
+    // #426: the configured default rides the create call ONLY on a peer that
+    // advertised the bit. `sessions.create` is a strict object, so sending it to
+    // an older desktop would refuse the delegation outright — the default is a
+    // convenience, and it must not turn a working setup into a broken one.
+    const sendsModel = input.defaultModel !== undefined && connection.limits.modelSelection === true
+    if (input.defaultModel !== undefined && !sendsModel && !this.#modelSkipWarned.has(connection)) {
+      this.#modelSkipWarned.add(connection)
+      console.warn(
+        `[cherry-remote] delegation default model not applied: device ${record.deviceId} does not advertise agentSessionModelSelection (needs Cherry Studio 2.2.5+); this run uses the desktop's own default`,
+      )
+    }
     const created = await this.#command(connection, 'agent.sessions.create', {
       commandId: randomUUID(),
       agentId: input.target.agentId,
@@ -6741,6 +6852,7 @@ export class CherryToolEngine {
       // a session list is read by a human scanning titles, and an untitled
       // session is indistinguishable from every other one.
       ...(title === undefined ? {} : { title }),
+      ...(sendsModel ? { model: input.defaultModel } : {}),
     })
     const sessionId = optionalString(created['sessionId'])
     if (sessionId === undefined) {
@@ -9916,6 +10028,26 @@ function arrayOf(value: unknown): {
  * KEPT and reported nameless — the page falls back to the id, which is exactly
  * what an operator would have typed by hand.
  */
+function projectModelOptions(items: readonly Record<string, unknown>[]): SubagentModelOption[] {
+  const rows: SubagentModelOption[] = []
+  for (const item of items) {
+    const modelId = optionalString(item['modelId'])
+    const providerId = optionalString(item['providerId'])
+    // A row without both ids cannot be named in `sessions.create`, so it is not
+    // a candidate — the same rule the create call enforces.
+    if (modelId === undefined || providerId === undefined) continue
+    const name = optionalString(item['name'])
+    const providerName = optionalString(item['providerName'])
+    rows.push({
+      modelId,
+      providerId,
+      ...(name === undefined ? {} : { name }),
+      ...(providerName === undefined ? {} : { providerName }),
+    })
+  }
+  return rows
+}
+
 function projectTargetAgents(items: readonly Record<string, unknown>[]): SubagentTargetAgent[] {
   const rows: SubagentTargetAgent[] = []
   for (const item of items) {

@@ -43,6 +43,7 @@ import type {
   ReceivedShape,
   SubagentClient,
   SubagentConfig,
+  SubagentModelOption,
   SubagentProblem,
   SubagentResponse,
   SubagentSaveRequest,
@@ -152,6 +153,10 @@ function problemText(t: T, problem: SubagentProblem): string {
       })
     case 'exclusive':
       return t('subagent.problem.exclusive', { field: problem.field, other: problem.other })
+    case 'model-pair-incomplete':
+      // The pair is all-or-nothing: the sentence must say so without naming a
+      // field, because the document may miss either half.
+      return t('subagent.problem.model-pair-incomplete', { field: problem.field })
     default: {
       // Unreachable for this build's union. Kept for a NEWER server: showing the
       // code beats showing nothing, and a silent blank would read as "fine".
@@ -273,6 +278,15 @@ interface Draft {
    */
   routes: RouteDraft[]
   /**
+   * The delegation's default model (#426), as the two ids the protocol names.
+   *
+   * Kept as two strings because the boxes hold the OPERATOR'S choice, which may
+   * be a pair the list no longer offers — the panel reports that instead of
+   * silently dropping it.
+   */
+  modelId: string
+  providerId: string
+  /**
    * The DEVICE `agentId` was read or chosen under (#271).
    *
    * An agent id is only meaningful together with the device it was listed on,
@@ -310,6 +324,8 @@ function draftOf(config: SubagentConfig): Draft {
     workspace: config.workspaceKind === 'system' ? 'system' : 'registry',
     workspaceId: config.workspaceId ?? '',
     timeoutMs: config.timeoutMs === undefined ? '' : String(config.timeoutMs),
+    modelId: config.defaultModel?.modelId ?? '',
+    providerId: config.defaultModel?.providerId ?? '',
     routes: (config.routes ?? []).map((route) => ({
       cwdPrefix: route.cwdPrefix,
       device: route.device ?? '',
@@ -364,6 +380,11 @@ function bodyOf(draft: Draft, stored: SubagentConfig & { revision: number }): Su
     // device selector that matches nothing, and the resolver would refuse every
     // delegation under that prefix. Absent means "fall back to the target above",
     // which is what a blank box says.
+    // A PAIR or nothing, like the resolver: `undefined` is dropped by
+    // `JSON.stringify`, so clearing both boxes clears the stored field.
+    ...(draft.modelId.trim() === '' || draft.providerId.trim() === ''
+      ? { defaultModel: undefined }
+      : { defaultModel: { modelId: draft.modelId.trim(), providerId: draft.providerId.trim() } }),
     routes: draft.routes.filter((route) => !isBlankRoute(route)).map((route) => ({
       cwdPrefix: route.cwdPrefix.trim(),
       ...(route.device.trim() === '' ? {} : { device: route.device.trim() }),
@@ -681,6 +702,70 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
       cancelled = true
     }
   }, [client, device, chosenAgentId, chosenAgentKnown, workspaceKey, t])
+
+  // ---- the delegation's default model (#426) -----------------------------
+  //
+  // Keyed by the pair it answered for, like the two candidate walks above: the
+  // list belongs to a (device, agent), and carrying device A's models into
+  // device B's form would let a save name a model B cannot run.
+  const modelKey = `${device}\u0000${chosenAgentId}`
+  const [modelAnswer, setModelAnswer] = useState<
+    | {
+        key: string
+        state: 'ready' | 'unsupported'
+        options: readonly SubagentModelOption[]
+        truncated: boolean
+      }
+    | { key: string; state: 'problem'; message: string }
+    | undefined
+  >(undefined)
+
+  useEffect(() => {
+    if (!chosenAgentKnown) {
+      setModelAnswer(undefined)
+      return
+    }
+    let cancelled = false
+    void client
+      .models(device, chosenAgentId)
+      .then((answer) => {
+        if (cancelled) return
+        if ('models' in answer) {
+          setModelAnswer({
+            key: modelKey,
+            state: 'ready',
+            options: answer.models,
+            truncated: answer.truncated === true,
+          })
+          return
+        }
+        if ('unsupported' in answer) {
+          setModelAnswer({ key: modelKey, state: 'unsupported', options: [], truncated: false })
+          return
+        }
+        setModelAnswer({ key: modelKey, state: 'problem', message: targetProblemText(t, answer.problem) })
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        setModelAnswer({ key: modelKey, state: 'problem', message: failureSentence(t, error) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [client, device, chosenAgentId, chosenAgentKnown, modelKey, t])
+
+  /** The answer for THIS pair; anything else is "still loading". */
+  const modelState = modelAnswer !== undefined && modelAnswer.key === modelKey ? modelAnswer : undefined
+  /** The stored pair is no longer offered by this desktop's list. */
+  const modelInvalidated =
+    draft !== undefined &&
+    modelState !== undefined &&
+    modelState.state === 'ready' &&
+    draft.modelId.trim() !== '' &&
+    draft.providerId.trim() !== '' &&
+    !modelState.options.some(
+      (option) => option.modelId === draft.modelId.trim() && option.providerId === draft.providerId.trim(),
+    )
 
   const workspaceCandidates: TargetCandidates =
     workspaceAnswer === undefined || workspaceAnswer.key !== workspaceKey
@@ -1089,6 +1174,71 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
                     )}
                   </>
                 )}
+
+                <label className="cherry-subagent-field">
+                  {t('subagent.model')}
+                  <select
+                    className="cherry-subagent-select"
+                    // TRIMMED, like the body and the option predicate below: a
+                    // stored pair with padding is not the value any option
+                    // carries, and the browser would fall back to the first one.
+                    value={
+                      draft.modelId.trim() === '' || draft.providerId.trim() === ''
+                        ? ''
+                        : JSON.stringify([draft.providerId.trim(), draft.modelId.trim()])
+                    }
+                    disabled={readOnly || modelState === undefined || modelState.state !== 'ready'}
+                    onChange={(event) => {
+                      if (event.target.value === '') {
+                        setDraft({ ...draft, modelId: '', providerId: '' })
+                        return
+                      }
+                      const [providerId, modelId] = JSON.parse(event.target.value) as [string, string]
+                      setDraft({ ...draft, modelId, providerId })
+                    }}
+                  >
+                    <option value="">{t('subagent.model.default')}</option>
+                    {draft.modelId !== '' &&
+                      draft.providerId !== '' &&
+                      modelState !== undefined &&
+                      modelState.state === 'ready' &&
+                      !modelState.options.some(
+                        (option) =>
+                          option.modelId === draft.modelId.trim() &&
+                          option.providerId === draft.providerId.trim(),
+                      ) && (
+                        // The stored pair is kept selectable so an untouched form
+                        // sends it back: dropping it would clear a setting the
+                        // operator never edited, just because this desktop's list
+                        // no longer offers it.
+                        <option value={JSON.stringify([draft.providerId, draft.modelId])}>
+                          {t('subagent.model.unknown', { id: `${draft.providerId}/${draft.modelId}` })}
+                        </option>
+                      )}
+                    {modelState !== undefined &&
+                      modelState.state === 'ready' &&
+                      modelState.options.map((option) => (
+                        <option
+                          key={`${option.providerId}/${option.modelId}`}
+                          value={JSON.stringify([option.providerId, option.modelId])}
+                        >
+                          {option.name ?? option.modelId}
+                          {option.providerName === undefined ? '' : ` · ${option.providerName}`}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                {modelState !== undefined && modelState.state === 'unsupported' && (
+                  <p className="cherry-hint">{t('subagent.model.unsupported')}</p>
+                )}
+                {modelState !== undefined && modelState.state === 'problem' && (
+                  <p className="cherry-hint">{modelState.message}</p>
+                )}
+                {modelInvalidated && <p className="cherry-hint">{t('subagent.model.reselect')}</p>}
+                {modelState !== undefined && modelState.state === 'ready' && modelState.truncated && (
+                  <p className="cherry-hint">{t('subagent.model.truncated')}</p>
+                )}
+                <p className="cherry-hint">{t('subagent.model.hint')}</p>
 
                 <label className="cherry-subagent-field">
                   {t('subagent.timeoutMs')}

@@ -899,6 +899,16 @@ function assemblyDeps(ctx: CherryBridgeContext): CherryHttpDeps & CherryToolsDep
         if (engine === undefined) throw new Error('cherry-remote: the candidate seam is not wired yet')
         return engine.listTargets(device, agentId)
       },
+      /**
+       * The picker seam behind `GET /subagent/models` (#426). Lazily resolved for
+       * the same reason {@link targets} is, and a throw here is the same wiring
+       * fault rather than a state a served request can reach.
+       */
+      models: (device, agentId) => {
+        const engine = state.engine
+        if (engine === undefined) throw new Error('cherry-remote: the candidate seam is not wired yet')
+        return engine.listModels(device, agentId)
+      },
     },
     /**
      * The host filesystem / working directory, used ONLY by `cherry_send`'s
@@ -1214,6 +1224,7 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
         timeoutMs: resolved.timeoutMs,
         maxInteractionAbandons: resolved.maxInteractionAbandons,
         signal: input.signal,
+        ...(resolved.defaultModel === undefined ? {} : { defaultModel: resolved.defaultModel }),
       })
     },
   })

@@ -769,6 +769,13 @@ export interface SubagentConfig {
   maxInteractionAbandons?: number
   /** The revision this config was read at; the next `PUT` quotes it (#233). */
   revision?: number
+  /**
+   * The model a delegation creates its session with (#426).
+   *
+   * Both halves or neither: the protocol has no half-model, and a resolved
+   * config is the only shape the runner and the page read.
+   */
+  defaultModel?: { modelId: string; providerId: string }
 }
 
 /** Where a delegation actually lands. */
@@ -791,6 +798,8 @@ export interface ResolvedSubagentConfig {
   readonly timeoutMs: number
   readonly maxInteractionAbandons: number
   readonly revision: number
+  /** Absent when the operator configured none — see {@link SubagentConfig.defaultModel}. */
+  readonly defaultModel?: { readonly modelId: string; readonly providerId: string }
 }
 
 /**
@@ -843,6 +852,7 @@ export type SubagentProblem =
         | 'route-cwd-prefix-root'
         | 'route-cwd-prefix-relative'
         | 'cwd-mode-unimplemented'
+        | 'model-pair-incomplete'
       readonly field: string
     }
   | {
@@ -902,6 +912,39 @@ function optionalText(
     return undefined
   }
   return trimmed
+}
+
+/**
+ * Read the optional `defaultModel` pair (#426).
+ *
+ * A PAIR or nothing: `{modelId}` alone would resolve to a config the runner
+ * cannot send and the page cannot show honestly, so the missing half is a
+ * problem by name rather than a silently dropped field.
+ */
+function defaultModelOf(
+  raw: Record<string, unknown>,
+  problems: SubagentProblem[],
+): { modelId: string; providerId: string } | undefined {
+  const value = raw['defaultModel']
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    problems.push({ code: 'not-object', field: 'defaultModel', received: shapeName(value) })
+    return undefined
+  }
+  const pair = value as Record<string, unknown>
+  const modelId = optionalText(pair, 'modelId', problems, 'defaultModel.modelId')
+  const providerId = optionalText(pair, 'providerId', problems, 'defaultModel.providerId')
+  if (modelId === undefined || providerId === undefined) {
+    // Only when NEITHER half was already refused as a type/empty problem: one
+    // mistake should read as one problem, not two names for it.
+    if (modelId === undefined && pair['modelId'] === undefined && providerId !== undefined) {
+      problems.push({ code: 'model-pair-incomplete', field: 'defaultModel' })
+    } else if (providerId === undefined && pair['providerId'] === undefined && modelId !== undefined) {
+      problems.push({ code: 'model-pair-incomplete', field: 'defaultModel' })
+    }
+    return undefined
+  }
+  return { modelId, providerId }
 }
 
 /** Read one optional integer in a closed range, recording a problem when it is unusable. */
@@ -1094,6 +1137,7 @@ export function resolveSubagentConfig(raw: unknown): SubagentConfigResolution {
   })
   const revision = optionalInteger(record, 'revision', problems, { min: 0, max: Number.MAX_SAFE_INTEGER })
   const routes = routesOf(record, problems)
+  const defaultModel = defaultModelOf(record, problems)
 
   // The target: device and agent, plus exactly one arm of the workspace choice.
   if (device === undefined && record['device'] === undefined) {
@@ -1124,6 +1168,7 @@ export function resolveSubagentConfig(raw: unknown): SubagentConfigResolution {
       timeoutMs: timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS,
       maxInteractionAbandons: maxInteractionAbandons ?? DEFAULT_MAX_INTERACTION_ABANDONS,
       revision: revision ?? 0,
+      ...(defaultModel === undefined ? {} : { defaultModel }),
     },
   }
 }
