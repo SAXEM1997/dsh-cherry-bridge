@@ -747,7 +747,10 @@ export function SubagentPanel({ client = defaultSubagentClient, devices = [] }: 
       })
       .catch((error: unknown) => {
         if (cancelled) return
-        setModelAnswer({ key: modelKey, state: 'problem', message: failureSentence(t, error) })
+        // `thrownProblem`, like the two candidate walks above: an English
+        // transport message or a SAVE-failure sentence would be the wrong story
+        // on a Chinese page about a fetch that never returned.
+        setModelAnswer({ key: modelKey, state: 'problem', message: targetProblemText(t, thrownProblem(t, error)) })
       })
     return () => {
       cancelled = true

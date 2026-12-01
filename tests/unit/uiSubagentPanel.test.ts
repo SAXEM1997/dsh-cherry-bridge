@@ -1194,3 +1194,31 @@ describe('⑬ #426 a stored pair is SHOWN even when the list cannot be read', ()
     expect(await screen.findByText(/当前列表未提供/)).toBeDefined()
   })
 })
+
+describe('⑭ #426 the picker’s two remaining faces', () => {
+  it('⑭a a REJECTED models fetch reads as a code-based sentence, not transport prose', async () => {
+    // The two candidate walks above already answer this way (see
+    // `thrownProblem`); a fetch that throws is the same kind of fact, and its
+    // raw `fetch failed` would be English prose on a Chinese page.
+    const client = stubClient(STORED_MODEL)
+    client.models = async () => {
+      throw new ApiError(503, 'archive-quarantined', 'the archive is unreadable')
+    }
+    renderPanel(client, DEVICES)
+    const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
+    await waitFor(() => expect(select.disabled).toBe(true))
+    // The CODE decides the sentence; the server's prose does not reach the page.
+    expect(await screen.findByText(/取不到可选目标（archive-quarantined）/)).toBeDefined()
+    expect(screen.queryByText(/archive is unreadable/)).toBeNull()
+  })
+
+  it('⑭b a truncated list says so, and the stored pair survives the save', async () => {
+    const client = stubClient(STORED_MODEL)
+    client.models = async () => ({ ...MODELS, truncated: true })
+    renderPanel(client, DEVICES)
+    expect(await screen.findByText(/只显示了前 100 个/)).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: '保存子智能体配置' }))
+    await waitFor(() => expect(client.puts).toHaveLength(1))
+    expect(client.puts[0]!.defaultModel).toEqual({ modelId: 'm-1', providerId: 'p-1' })
+  })
+})
