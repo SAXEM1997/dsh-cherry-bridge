@@ -22,18 +22,18 @@ Pinned at **exact versions**, no `^`, with contract assertions on the pins:
 | `zod` | `4.3.4` |
 
 Desktop 2.2.5 ships 0.10.0 / 0.2.8; 2.2.2 ships 0.8.0 / 0.2.6; 2.1.8–2.1.10
-ship 0.7.0 / 0.2.5 — the wire is identical in all three (per-version surfaces:
-the range table below; neither 0.2.6 nor 0.2.8 changes JS, and #381 keeps the
-transport pin). 2.2.5 smoke: e2e checklist, 0.4.4.
+ship 0.7.0 / 0.2.5 — the wire is identical in all three (surfaces: the range
+table below; no JS delta in 0.2.6 / 0.2.8; #381 keeps the transport pin).
+2.2.5 smoke: e2e checklist, 0.4.4.
 
 **Wire budget (from `remoteLimits` in the protocol package):**
 
 | Limit | Value | Consequence in this plugin |
 | --- | --- | --- |
-| `recordBytes` | 65,536 (64 KiB) | one JSON-RPC record above it **aborts the connection** — the transport answers by killing it, so every in-flight request fails |
+| `recordBytes` | 65,536 (64 KiB) | one record above it **aborts the connection** (the transport kills it), so every in-flight request fails |
 | `contentBytes` | 24,576 (24 KiB) | the slice size for one `agent.content.read` |
 | `pageItems` | 100 | the protocol's single-page hard cap; `hello` may negotiate smaller |
-| `unackedBytes` | 262,144 (256 KiB) | the peer HOLDS `agent.events` beyond this much un-acked delivery — terminal included; the layer acks at ¼ of it (hello value, else this) (issue #212) |
+| `unackedBytes` | 262,144 (256 KiB) | beyond this much un-acked delivery the peer HOLDS `agent.events`, terminal included; we ack at ¼ of it (hello value, else this) (#212) |
 
 Through 2.1.7 the desktop's `pageOf` pages by **count alone** (2.1.8's byte
 budget aside): `pageItems: 100` fat parts produced a record
@@ -746,7 +746,7 @@ reconnect.
 socket; a decodable non-Ed25519 pin still fails post-open (`channel:`).
 ONE 30 s `dialBudgetMs` bounds the walk; unreached candidates are named. Claim
 re-anchors a fresh 120 s guard; peer `expired` is the real bound.
-A failed PRE-OPEN dial is prefixed `timeout:` or `websocket:` (the `ws` code is kept); a POST-OPEN channel failure IN THE DIAL is `channel:` (a CLAIM failure rides an established channel and is not tagged).
+A failed PRE-OPEN dial is `timeout:` or `websocket:` (the `ws` code kept); a POST-OPEN channel failure in the dial is `channel:` (a CLAIM failure is not tagged).
 Each segment is capped: `FAILURE_LABEL_MAX` = 128 clips an over-long host
 (keeping its port) and `FAILURE_SEGMENT_MAX` = 240 caps the whole
 `<label>: <detail>` (marker `… (+N chars)` included), so 32 candidates join to
@@ -777,7 +777,10 @@ selector, `cherry_pair` does not.
   subscription or recheck timer, and a save is visible on the **next step**.
   `resolve` first ships in dsh-tools **0.2.2-alpha.2**, so the engine floor is
   `>=0.2.2-rc.1`; a host without it is `unsupported` and gets NO registrations
-  (fail-closed), never a silent unconditional install.
+  (fail-closed), never a silent unconditional install. The `includePrerelease`
+  semantics also admit **0.2.3-alpha.**\* (cordis `~4.2.0-alpha.2`, node
+  `^24.22.3 || >=26.13.1`), which nobody has run this plugin on: not narrowed,
+  so an alpha host satisfies the gate while being unsupported in practice.
 - A throwing condition would fail step PREPARATION
   (`TOOL_ACTIVATION_FAILED`), so it answers false; 15 calls/step ≈ 3 µs.
 - ONE generation token per judgement round, bumped by its start, `save()` and
@@ -816,7 +819,7 @@ listener, no LAN exposure, no separate credentials**:
 | `GET /diagnostics` | Operations report (below). |
 | `GET /subagent` | The experiment's document, its `source`, the RUNNING verdict, `pendingRestart` (#233). |
 | `PUT /subagent` | Save it — read-modify-write, `expectedRevision` required (#233). |
-| `GET /subagent/targets` | The dropdowns' candidates — `?device=<selector>[&agentId=<id>]`. ALWAYS `200`; a device that cannot answer rides as `{problem:{code,…}}` (#260). |
+| `GET /subagent/targets` | Dropdown candidates: `?device=<selector>[&agentId=<id>]`. ALWAYS `200`; an unreachable device rides as `{problem:{code,…}}` (#260). |
 
 **`/subagent` stores an unusable CONFIG rather than refusing it.** The route
 judges the LOCK and the body's shape; every field verdict belongs to
@@ -974,9 +977,9 @@ handlers, 2.2.2 stamps 0.8.0 / 0.2.6 behind them, 2.2.5 lifts the packages to
 | `agent.content.read` relaxed to 512/s | Our 32/s shared budget is unchanged; the content tier exists for throughput, not for the ceiling |
 | 2.1.5 keychain-less Linux stores the identity as plaintext 0600; identity is never regenerated | Upgrades need **no re-pairing** |
 | 2.1.7 lifts the shared allowance to 256/s; over-budget is `RATE_LIMITED` + `retryAfterMs`, not a 1011 close | No schema change; our 32/s default is far below |
-| 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — `pairingQrSchema` v2|v3 with custom host/port/security `endpoints`, tightened IPv6; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` hello bit; server `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the hello bit (#105); a byte-budgeted page may be SHORTER, which our walk already follows |
+| 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — `pairingQrSchema` v2|v3 with custom host/port/security `endpoints`, tightened IPv6; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` hello bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the hello bit (#105); a byte-budget page may be SHORTER, which our walk follows |
 | 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones; the rest is byte-identical to 2.1.8 | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
-| 2.2.5: packages `0.8.0` / `0.2.6` → `0.10.0` / `0.2.8`; 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` hello bit and `MODEL_UNAVAILABLE`; server-side, disconnects drop a session's attachment selections and idle sessions are reaped after 60 s | Invisible to us: we send no `model`, `HelloResult` ignores unknown bits, and a retry re-prepares. A model picker MUST gate on the hello bit — `sessions.create` is strict, so ≤2.2.3 rejects the key |
+| 2.2.5: packages `0.8.0` / `0.2.6` → `0.10.0` / `0.2.8`; 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` hello bit and `MODEL_UNAVAILABLE`; server-side, a disconnect drops the session's attachment selections and idle sessions are reaped after 60 s | Invisible to us (no `model`, unknown hello bits ignored, a retry re-prepares). A model picker MUST gate on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key |
 | `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
 
 **Traps in the official app (a cautionary list, not a spec).**
