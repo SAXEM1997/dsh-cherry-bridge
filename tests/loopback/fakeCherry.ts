@@ -341,6 +341,11 @@ export interface FakeAgentOptions {
    */
   withoutTaskMethods?: boolean
   /**
+   * Make `agent.sessions.create` refuse the 2.2.5 `model` with
+   * `MODEL_UNAVAILABLE` (#421): `true` for every model, or a specific pair.
+   */
+  refuseModel?: boolean | { modelId: string; providerId: string }
+  /**
    * Answer every `agent.models.list` with JSON-RPC `-32601` / `Method not
    * found` and NO `data`, like a desktop older than 2.2.5 whose handler table
    * has no such method (#421).
@@ -4326,6 +4331,26 @@ export class FakeCherry {
    */
   #runSessionCreate(params: Record<string, unknown>): Record<string, unknown> {
     const agentId = params['agentId'] as string
+    // The 2.2.5 arm (#421): a `model` the peer cannot serve answers
+    // `MODEL_UNAVAILABLE` with the ids attached, and a peer that never
+    // REGISTERED the key would reject it as a strict-object violation — the
+    // fake models only the first, because the client refuses before sending.
+    const model = params['model'] as { modelId?: string; providerId?: string } | undefined
+    const refuseModel = this.#agent().refuseModel
+    if (model !== undefined && refuseModel !== undefined) {
+      const requested = refuseModel
+      if (
+        requested === true ||
+        (requested !== false &&
+          requested.modelId === model.modelId &&
+          requested.providerId === model.providerId)
+      ) {
+        throw new FakeRpcError({
+          reason: 'MODEL_UNAVAILABLE',
+          message: `Model ${String(model.providerId)}/${String(model.modelId)} is not available`,
+        })
+      }
+    }
     const workspaceId =
       typeof params['workspaceId'] === 'string'
         ? (params['workspaceId'] as string)
@@ -4352,6 +4377,10 @@ export class FakeCherry {
       workspaceKind: systemWorkspace ? 'system' : 'registered',
       title: (params['title'] as string | undefined) ?? 'New chat',
       historyRevision: '1',
+      // Kept ONLY in the fixture: `agent.sessions.get` does not report a model,
+      // so a test reads it from `commandCallsFor` or from here, never from a
+      // protocol answer that would not carry it.
+      ...(model === undefined ? {} : { model }),
     })
     return {
       commandId: params['commandId'],

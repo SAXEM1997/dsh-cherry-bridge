@@ -280,6 +280,73 @@ describe('issue #421: session-level model selection', () => {
     ).rejects.toThrow(/cursor .*same tool, device and filters|does not belong/)
   })
 
+  it('#421h an old desktop refuses a model on `cherry_create` without a request', async () => {
+    const rig = await makeRig()
+    const verdict = (await rig.call('cherry_create', {
+      device: 'dev-A',
+      agentId: AGENT_ID,
+      workspaceId: WORKSPACE_ID,
+      modelId: 'm-1',
+      providerId: 'p-1',
+    })) as { error?: string }
+    expect(verdict.error).toBe('model-selection-unsupported')
+    // The strict-object peer would answer `INVALID_ARGUMENT`; refusing here
+    // names the cause and costs no round trip.
+    expect(rig.fake.commandCallsFor('agent.sessions.create')).toHaveLength(0)
+  })
+
+  it('#421i a 2.2.5 desktop receives the pair and creates the session', async () => {
+    const rig = await makeRig({ hello: { capabilities: { agentSessionModelSelection: true } } })
+    const created = (await rig.call('cherry_create', {
+      device: 'dev-A',
+      agentId: AGENT_ID,
+      workspaceId: WORKSPACE_ID,
+      modelId: 'glm-5.3',
+      providerId: 'p-1',
+    })) as { sessionId?: string; error?: string }
+    expect(created.error).toBeUndefined()
+    expect(created.sessionId).toBeTruthy()
+
+    const requests = rig.fake.commandCallsFor('agent.sessions.create')
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ model: { modelId: 'glm-5.3', providerId: 'p-1' } })
+  })
+
+  it('#421j half a pair is refused locally, on either capable or old desktops', async () => {
+    const rig = await makeRig({ hello: { capabilities: { agentSessionModelSelection: true } } })
+    for (const [modelId, providerId] of [
+      ['glm-5.3', undefined],
+      [undefined, 'p-1'],
+    ] as const) {
+      const verdict = (await rig.call('cherry_create', {
+        device: 'dev-A',
+        agentId: AGENT_ID,
+        workspaceId: WORKSPACE_ID,
+        ...(modelId === undefined ? {} : { modelId }),
+        ...(providerId === undefined ? {} : { providerId }),
+      })) as { error?: string }
+      expect(verdict.error).toBe('model-pair-incomplete')
+    }
+    expect(rig.fake.commandCallsFor('agent.sessions.create')).toHaveLength(0)
+  })
+
+  it('#421k MODEL_UNAVAILABLE is reported, not swallowed', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentSessionModelSelection: true } },
+      agent: { refuseModel: true },
+    })
+    const answer = (await rig.call('cherry_create', {
+      device: 'dev-A',
+      agentId: AGENT_ID,
+      workspaceId: WORKSPACE_ID,
+      modelId: 'gone',
+      providerId: 'p-1',
+    })) as Record<string, unknown>
+    expect(answer['error']).toBe('MODEL_UNAVAILABLE')
+    expect(answer['modelId']).toBe('gone')
+    expect(answer['providerId']).toBe('p-1')
+  })
+
   it('#421e the sanitized report keeps only the literal true', async () => {
     const raw = {
       devices: [

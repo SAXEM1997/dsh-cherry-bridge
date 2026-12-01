@@ -19,7 +19,7 @@ import {
   UploadInterruptedError,
   UploadRefusedError,
 } from './connection.js'
-import type { DeviceConnection, DeviceState } from './connection.js'
+import type { DeviceConnection, DeviceState, EffectiveLimits } from './connection.js'
 import type { DeviceRecord, DeviceResolution, DeviceStore } from './deviceStore.js'
 import { LastCandidateHostError, QUARANTINE_RECOVERY, QuarantinedArchiveError } from './deviceStore.js'
 import {
@@ -2729,6 +2729,65 @@ export class RunAbortedError extends Error {
  * are asserted against each other, and a header that counts one as the other
  * describes a list the code below does not build.
  */
+
+/**
+ * The model a NEW session may name (#421): the 2.2.5 desktop takes an optional
+ * `{modelId, providerId}` on `agent.sessions.create`.
+ *
+ * Two refusals happen BEFORE the wire, because both are cheaper and clearer
+ * here than at the peer: half a pair names no model at all, and a peer that
+ * never advertised `agentSessionModelSelection` takes a STRICT params object,
+ * so sending the key is a protocol violation rather than an ignored extra.
+ *
+ * Returns `{}` when the caller named no model — the unchanged behaviour every
+ * older desktop keeps.
+ */
+function sessionModelArgument(
+  args: Record<string, unknown>,
+  limits: EffectiveLimits,
+): { model?: { modelId: string; providerId: string } } | { error: string; message: string } {
+  const modelId = optionalString(args['modelId'])
+  const providerId = optionalString(args['providerId'])
+  if (modelId === undefined && providerId === undefined) return {}
+  if (modelId === undefined || providerId === undefined) {
+    return {
+      error: 'model-pair-incomplete',
+      message:
+        '`modelId` and `providerId` must be passed together — the protocol has no half-model, ' +
+        `and \`${modelId === undefined ? 'providerId' : 'modelId'}\` alone names nothing to run on`,
+    }
+  }
+  if (limits.modelSelection !== true) {
+    return {
+      error: 'model-selection-unsupported',
+      message:
+        'this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); ' +
+        'omit `modelId`/`providerId` to create the session on its default model',
+    }
+  }
+  return { model: { modelId, providerId } }
+}
+
+/**
+ * The `MODEL_UNAVAILABLE` receipt a 2.2.5 desktop answers when the chosen model
+ * vanished between listing and creating (#421).
+ *
+ * Surfaced with the ids the caller sent: the code says WHAT failed, the ids say
+ * WHICH model, and a caller that re-lists can see the pair is gone. Falling back
+ * to the desktop default would create a session nobody asked for.
+ */
+function modelUnavailableVerdict(
+  error: unknown,
+  model: { modelId: string; providerId: string },
+): Record<string, unknown> | undefined {
+  if (failureReason(error) !== 'MODEL_UNAVAILABLE') return undefined
+  return {
+    error: 'MODEL_UNAVAILABLE',
+    modelId: model.modelId,
+    providerId: model.providerId,
+    message: `the desktop no longer offers ${model.providerId}/${model.modelId}; list the models again and pick another`,
+  }
+}
 
 export class CherryToolEngine {
   readonly #deps: CherryToolsDeps
@@ -5891,7 +5950,9 @@ export class CherryToolEngine {
         'explicit: pass `workspaceId` for a registered workspace, or `workspace: "system"` for ' +
         'the system workspace (which has no enumerable id). There is no implicit default. The ' +
         'receipt carries only the sessionId, so the workspace identity is read back through ' +
-        'agent.sessions.get.',
+        'agent.sessions.get. On desktop 2.2.5+ a `modelId`+`providerId` PAIR pins the model the ' +
+        'new session runs on (list the pairs with `cherry_models`); on an older desktop a pair ' +
+        'is refused with `model-selection-unsupported` rather than silently ignored.',
       parameters: {
         type: 'object',
         properties: {
@@ -5909,6 +5970,18 @@ export class CherryToolEngine {
               'The literal "system" selects the system workspace. Mutually exclusive with `workspaceId`.',
           },
           title: { type: 'string', description: 'Optional session title.' },
+          modelId: {
+            type: 'string',
+            description:
+              'The model id for the NEW session (desktop 2.2.5+ only). Must be passed together ' +
+              'with `providerId`; list the pairs with `cherry_models`.',
+          },
+          providerId: {
+            type: 'string',
+            description:
+              'The provider id that owns `modelId` (desktop 2.2.5+ only). Must be passed ' +
+              'together with `modelId`.',
+          },
           commandId: {
             type: 'string',
             description:
@@ -5953,13 +6026,24 @@ export class CherryToolEngine {
           } satisfies Record<string, unknown>
         }
 
-        const receipt = await this.#command(connection, 'agent.sessions.create', {
-          commandId: this.#commandId(args),
-          agentId,
-          // The two protocol branches are mutually exclusive by construction.
-          ...(system ? { workspace: { kind: 'system' } } : { workspaceId }),
-          ...(title === undefined ? {} : { title }),
-        })
+        const chosen = sessionModelArgument(args, connection.limits)
+        if ('error' in chosen) return chosen
+        let receipt: Record<string, unknown>
+        try {
+          receipt = await this.#command(connection, 'agent.sessions.create', {
+            commandId: this.#commandId(args),
+            agentId,
+            // The two protocol branches are mutually exclusive by construction.
+            ...(system ? { workspace: { kind: 'system' } } : { workspaceId }),
+            ...(title === undefined ? {} : { title }),
+            ...(chosen.model === undefined ? {} : { model: chosen.model }),
+          })
+        } catch (error) {
+          const verdict =
+            chosen.model === undefined ? undefined : modelUnavailableVerdict(error, chosen.model)
+          if (verdict !== undefined) return verdict
+          throw error
+        }
 
         const sessionId = typeof receipt['sessionId'] === 'string' ? receipt['sessionId'] : undefined
         if (sessionId === undefined) {

@@ -8261,6 +8261,52 @@ var RunAbortedError = class extends Error {
 * are asserted against each other, and a header that counts one as the other
 * describes a list the code below does not build.
 */
+/**
+* The model a NEW session may name (#421): the 2.2.5 desktop takes an optional
+* `{modelId, providerId}` on `agent.sessions.create`.
+*
+* Two refusals happen BEFORE the wire, because both are cheaper and clearer
+* here than at the peer: half a pair names no model at all, and a peer that
+* never advertised `agentSessionModelSelection` takes a STRICT params object,
+* so sending the key is a protocol violation rather than an ignored extra.
+*
+* Returns `{}` when the caller named no model — the unchanged behaviour every
+* older desktop keeps.
+*/
+function sessionModelArgument(args, limits) {
+	const modelId = optionalString(args["modelId"]);
+	const providerId = optionalString(args["providerId"]);
+	if (modelId === void 0 && providerId === void 0) return {};
+	if (modelId === void 0 || providerId === void 0) return {
+		error: "model-pair-incomplete",
+		message: `\`modelId\` and \`providerId\` must be passed together — the protocol has no half-model, and \`${modelId === void 0 ? "providerId" : "modelId"}\` alone names nothing to run on`
+	};
+	if (limits.modelSelection !== true) return {
+		error: "model-selection-unsupported",
+		message: "this desktop does not advertise session model selection (needs Cherry Studio 2.2.5+); omit `modelId`/`providerId` to create the session on its default model"
+	};
+	return { model: {
+		modelId,
+		providerId
+	} };
+}
+/**
+* The `MODEL_UNAVAILABLE` receipt a 2.2.5 desktop answers when the chosen model
+* vanished between listing and creating (#421).
+*
+* Surfaced with the ids the caller sent: the code says WHAT failed, the ids say
+* WHICH model, and a caller that re-lists can see the pair is gone. Falling back
+* to the desktop default would create a session nobody asked for.
+*/
+function modelUnavailableVerdict(error, model) {
+	if (failureReason(error) !== "MODEL_UNAVAILABLE") return void 0;
+	return {
+		error: "MODEL_UNAVAILABLE",
+		modelId: model.modelId,
+		providerId: model.providerId,
+		message: `the desktop no longer offers ${model.providerId}/${model.modelId}; list the models again and pick another`
+	};
+}
 var CherryToolEngine = class {
 	#deps;
 	/**
@@ -10330,7 +10376,7 @@ var CherryToolEngine = class {
 	#createTool() {
 		return defineCherryTool({
 			name: "cherry_create",
-			description: "Create a session in an agent workspace. The workspace selection is MANDATORY and explicit: pass `workspaceId` for a registered workspace, or `workspace: \"system\"` for the system workspace (which has no enumerable id). There is no implicit default. The receipt carries only the sessionId, so the workspace identity is read back through agent.sessions.get.",
+			description: "Create a session in an agent workspace. The workspace selection is MANDATORY and explicit: pass `workspaceId` for a registered workspace, or `workspace: \"system\"` for the system workspace (which has no enumerable id). There is no implicit default. The receipt carries only the sessionId, so the workspace identity is read back through agent.sessions.get. On desktop 2.2.5+ a `modelId`+`providerId` PAIR pins the model the new session runs on (list the pairs with `cherry_models`); on an older desktop a pair is refused with `model-selection-unsupported` rather than silently ignored.",
 			parameters: {
 				type: "object",
 				properties: {
@@ -10354,6 +10400,14 @@ var CherryToolEngine = class {
 					title: {
 						type: "string",
 						description: "Optional session title."
+					},
+					modelId: {
+						type: "string",
+						description: "The model id for the NEW session (desktop 2.2.5+ only). Must be passed together with `providerId`; list the pairs with `cherry_models`."
+					},
+					providerId: {
+						type: "string",
+						description: "The provider id that owns `modelId` (desktop 2.2.5+ only). Must be passed together with `modelId`."
 					},
 					commandId: {
 						type: "string",
@@ -10383,12 +10437,22 @@ var CherryToolEngine = class {
 					error: "invalid-workspace-selection",
 					message: "`workspace` accepts exactly the literal \"system\""
 				};
-				const receipt = await this.#command(connection, "agent.sessions.create", {
-					commandId: this.#commandId(args),
-					agentId,
-					...system ? { workspace: { kind: "system" } } : { workspaceId },
-					...title === void 0 ? {} : { title }
-				});
+				const chosen = sessionModelArgument(args, connection.limits);
+				if ("error" in chosen) return chosen;
+				let receipt;
+				try {
+					receipt = await this.#command(connection, "agent.sessions.create", {
+						commandId: this.#commandId(args),
+						agentId,
+						...system ? { workspace: { kind: "system" } } : { workspaceId },
+						...title === void 0 ? {} : { title },
+						...chosen.model === void 0 ? {} : { model: chosen.model }
+					});
+				} catch (error) {
+					const verdict = chosen.model === void 0 ? void 0 : modelUnavailableVerdict(error, chosen.model);
+					if (verdict !== void 0) return verdict;
+					throw error;
+				}
 				const sessionId = typeof receipt["sessionId"] === "string" ? receipt["sessionId"] : void 0;
 				if (sessionId === void 0) return receipt;
 				const sessionResult = await connection.rpc.request("agent.sessions.get", { sessionId });
