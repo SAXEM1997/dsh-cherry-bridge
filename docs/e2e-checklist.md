@@ -471,9 +471,10 @@ http://127.0.0.1:23023/cherry-remote/api/scope`（宿主换过端口就换端口
 
 ### 0.5.0 补充（#426 · 委派默认模型）
 
-**协议面已于 2026-12-01 用真机验证**（桌面端 ISV-ZYX 2.2.5）：走的是仓库里的
+**协议面已于 2026-12-01 与 2026-12-03 用真机验证**（桌面端 ISV-ZYX 2.2.5）：走的是仓库里的
 `DeviceConnection` + `CherryToolEngine` 直连 `10.6.0.4:23333`，不是插件进程内的那一条
-（装机版本仍是 0.4.4，宿主不重启就加载不到新代码）。因此这一节的结论分两层：
+（2026-12-01 那一轮装机仍是 0.4.4，宿主不重启加载不到新代码；2026-12-03 的 T6 发送补测走同一条
+rig）。因此这一节的结论分两层：
 
 | 项 | 结果 | 观测 |
 | --- | --- | --- |
@@ -482,6 +483,7 @@ http://127.0.0.1:23023/cherry-remote/api/scope`（宿主换过端口就换端口
 | `cherry_create` 带 `model` 对 | **真机通过** | `status: "applied"`，会话 `265c5d24-…` 建立；回执不含 `MODEL_UNAVAILABLE` |
 | 桌面**真的校验**这个键 | **真机通过（决定性）** | 不存在的对 `not-a-real-model/not-a-real-provider` 被拒：`status:"rejected"`、`reason:"MODEL_UNAVAILABLE"`、`Selected session model is no longer available`。若桌面忽略 `model`，这一发会成功建会话 |
 | `cherry_models` 工具面 | **真机通过** | `search: "glm"` 得到 4 条（GLM 5.3 Flash / GLM 5.4 / GLM-5.2 / glm-5.3），`truncated: false` |
+| T6 发送（#421） | **发送已真机通过；完整回复未观测** | 2026-12-03 补测：会话 `7a909b64-…`，`k3` / `9d1710…`；`agent.messages.send` 返回 `status:"applied"`（executionId `d9a6e5fa-…`）；assistant 消息 3 分钟内 `status:"pending"`、`parts:[]`，未读到完整回答。普通会话的发送/读回已由 0.4.4 冒烟覆盖 |
 | 设置页选「委派默认模型」→ 保存 | **未真机验证** | 装机 0.4.4 没有该字段与 `/subagent/models`；`⑪a`/`⑪d` 只覆盖 jsdom 层的写入/清空 |
 | 老桌面跳过 + 一条 warn | **未真机验证** | 只有一台 2.2.5；`#426b` 是 loopback fake 的答案。需要一台 ≤2.2.3 才能实测 |
 | 半对配置 → `model-pair-incomplete` | **未真机验证** | 解析器由 `tests/unit/subagentConfig.test.ts` 覆盖，页面由 `⑫a` 覆盖；真机要等装机后读 `/subagent` |
