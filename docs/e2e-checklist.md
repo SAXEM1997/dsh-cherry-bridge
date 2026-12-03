@@ -483,8 +483,8 @@ rig）。因此这一节的结论分两层：
 | `cherry_create` 带 `model` 对 | **真机通过** | `status: "applied"`，会话 `265c5d24-…` 建立；回执不含 `MODEL_UNAVAILABLE` |
 | 桌面**真的校验**这个键 | **真机通过（决定性）** | 不存在的对 `not-a-real-model/not-a-real-provider` 被拒：`status:"rejected"`、`reason:"MODEL_UNAVAILABLE"`、`Selected session model is no longer available`。若桌面忽略 `model`，这一发会成功建会话 |
 | `cherry_models` 工具面 | **真机通过** | `search: "glm"` 得到 4 条（GLM 5.3 Flash / GLM 5.4 / GLM-5.2 / glm-5.3），`truncated: false` |
-| T6 发送（#421） | **发送已真机通过；完整回复未观测** | 2026-12-03 补测：会话 `7a909b64-…`，`k3` / `9d1710…`；`agent.messages.send` 返回 `status:"applied"`（executionId `d9a6e5fa-…`）；assistant 消息 3 分钟内 `status:"pending"`、`parts:[]`，未读到完整回答。普通会话的发送/读回已由 0.4.4 冒烟覆盖 |
-| 设置页选「委派默认模型」→ 保存 | **未真机验证** | 装机 0.4.4 没有该字段与 `/subagent/models`；`⑪a`/`⑪d` 只覆盖 jsdom 层的写入/清空 |
+| T6 发送（#421） | **发送已真机通过；完整回复未观测** | 2026-12-03 补测：会话 `7a909b64-…`，`k3` / `9d1710…`；`agent.messages.send` 返回 `status:"applied"`（executionId `d9a6e5fa-…`）；assistant 消息在 60 次 × 3 s 轮询（约 3 分钟）内一直 `status:"pending"`、`parts:[]`，未读到完整回答。普通会话的发送/读回已由 0.4.4 冒烟覆盖 |
+| 设置页选「委派默认模型」→ 保存 | **部分真机验证** | 0.5.0 装机后 `PUT /subagent` 的保存/回读与面板渲染已通过（见下节）；尚未在真实页面上人工点一次保存。2026-12-01 协议轮时装机仍是 0.4.4，没有该字段；`⑪a`/`⑪d` 覆盖 jsdom 层的写入/清空 |
 | 老桌面跳过 + 一条 warn | **未真机验证** | 只有一台 2.2.5；`#426b` 是 loopback fake 的答案。需要一台 ≤2.2.3 才能实测 |
 | 半对配置 → `model-pair-incomplete` | **未真机验证** | 解析器由 `tests/unit/subagentConfig.test.ts` 覆盖，页面由 `⑫a` 覆盖；真机要等装机后读 `/subagent` |
 | 会话**确实跑在该模型上** | **无法经协议断言** | `agent.sessions.get` 与会话摘要都没有 model 字段（0.10.0 schema），所以「桌面接受了对」是协议层能拿到的全部；是否生效只能在桌面端界面看 |
