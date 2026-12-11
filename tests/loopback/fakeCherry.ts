@@ -722,6 +722,23 @@ export interface FakeInteractionRecord {
    * question keyed by `summary`.
    */
   input?: Record<string, unknown>
+  /**
+   * The tool that raised the card (#439). The desktop stamps it on both the
+   * summary and the detail from v2.2.8 / protocol 0.13.0.
+   */
+  toolName?: string
+  /**
+   * Whether the card carries a FORM (#439). Served beside `summary` on the
+   * summary shape, which is the whole point: a caller learns a form exists
+   * without fetching the detail.
+   */
+  hasForm?: boolean
+  /**
+   * The interaction's `interactionFormSchema` object (#439), served on the
+   * DETAIL (`interactionSchema`). Shapes the fake validates a `submit`
+   * against, so the refusal texts are the peer's own.
+   */
+  form?: Record<string, unknown>
 }
 
 /** One execution as the peer's `execution.updated` events report it. */
@@ -4632,6 +4649,41 @@ export class FakeCherry {
       })
     }
 
+    // `submit` (#439), faithful to v2.2.8's `resolveInteractionSubmission`:
+    // the action must exist on the FORM (never on a legacy card), a value key
+    // must name a field, and a question form's chosen action decides
+    // approve/deny through `isDismiss`. The texts are the peer's own, so a
+    // client that doesn't pre-validate surfaces the real verdict.
+    if (kind === 'submit') {
+      const form = interaction.form
+      const actions = Array.isArray(form?.['actions']) ? (form['actions'] as Array<Record<string, unknown>>) : []
+      const chosen = actions.find((action) => action['id'] === response['actionId'])
+      if (form === undefined || chosen === undefined) {
+        return this.#rejectedReceipt(params, 'agent.interactions.respond', {
+          reason: 'CONFLICT',
+          message: 'Unknown interaction action',
+        })
+      }
+      const fields = Array.isArray(form['fields']) ? (form['fields'] as Array<Record<string, unknown>>) : []
+      const values = (response['values'] ?? {}) as Record<string, unknown>
+      const unknown = Object.keys(values).find((id) => !fields.some((field) => field['id'] === id))
+      if (unknown !== undefined) {
+        // The text and the `fieldId` datum are v2.2.8's own
+        // (`interactionProjection.ts:428-430`, `invalidField`).
+        return this.#rejectedReceipt(params, 'agent.interactions.respond', {
+          reason: 'CONFLICT',
+          message: 'Invalid or missing interaction field value',
+          data: { fieldId: unknown },
+        })
+      }
+      const approved = chosen['isDismiss'] !== true
+      this.#settleInteraction(interaction, approved ? 'approved' : 'denied')
+      return this.#appliedReceipt(params, 'agent.interactions.respond', interaction.executionId, {
+        interactionId: interaction.interactionId,
+        decision: approved ? 'approve' : 'deny',
+      })
+    }
+
     const approved = kind !== 'deny'
     this.#settleInteraction(interaction, approved ? 'approved' : 'denied')
     return this.#appliedReceipt(params, 'agent.interactions.respond', interaction.executionId, {
@@ -4764,7 +4816,7 @@ export class FakeCherry {
   #rejectedReceipt(
     params: Record<string, unknown>,
     method: string,
-    error: { reason: string; message: string },
+    error: { reason: string; message: string; data?: Record<string, unknown> },
   ): Record<string, unknown> {
     return {
       commandId: params['commandId'],
@@ -4918,6 +4970,9 @@ export class FakeCherry {
       status: interaction.status,
       summary: interaction.summary,
       ...(interaction.kind === undefined ? {} : { kind: interaction.kind }),
+      ...(interaction.toolName === undefined ? {} : { toolName: interaction.toolName }),
+      ...(interaction.hasForm === undefined ? {} : { hasForm: interaction.hasForm }),
+      ...(interaction.form === undefined ? {} : { form: interaction.form }),
       inputDigest: this.#digestOf(interaction),
       input: interaction.input ?? {
         text: JSON.stringify({

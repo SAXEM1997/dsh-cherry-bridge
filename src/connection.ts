@@ -112,6 +112,14 @@ export interface EffectiveLimits {
    * "advertised false" so the refusal can name the right cause.
    */
   modelSelection?: boolean
+  /**
+   * The peer's hello-advertised `agentInteractionFormsVersion` (#439), stored
+   * beside the limits for the same reason as `messageSummaries`: absent through
+   * desktop 2.2.7, `1` from 2.2.8 on. ABSENT, never defaulted — a peer without
+   * it refuses a `submit` body, and the tool must be able to say so instead of
+   * surfacing a wire-level CONFLICT.
+   */
+  interactionForms?: number
 }
 
 /**
@@ -777,6 +785,8 @@ interface HelloResult {
   agentUploadsVersion?: number
   /** The session-model-selection capability (issue #421), when advertised. */
   agentSessionModelSelection?: boolean
+  /** The interaction-forms capability (issue #439), when advertised. */
+  agentInteractionFormsVersion?: number
 }
 
 interface AuthResult {
@@ -2203,6 +2213,9 @@ export class DeviceConnection {
       // anything else did not advertise the capability, and treating a truthy
       // string as "yes" would attach a `model` key to a strict-object request.
       ...(hello.agentSessionModelSelection === true ? { modelSelection: true } : {}),
+      ...(typeof hello.agentInteractionFormsVersion === 'number'
+        ? { interactionForms: hello.agentInteractionFormsVersion }
+        : {}),
     }
 
     // Size the admission window from the peer's OWN concurrency budget now that

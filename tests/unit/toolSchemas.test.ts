@@ -315,10 +315,16 @@ describe('tool parameter schemas: the complete 16-tool registry (Task 10④)', (
     const response = properties(definition)['response']!
     expect(response['type']).toBe('object')
     expect(response['additionalProperties']).toBe(false)
-    expect(response['required']).toEqual(['kind', 'answers'])
-    expect((response['properties'] as Record<string, unknown>)['kind']).toMatchObject({
-      enum: ['answer'],
-    })
+    // BOTH branches of the protocol's union are declared (#439): `answer` for a
+    // question without a form, `submit` for one WITH a form. `kind` is the only
+    // required key — each branch validates the rest in band, so a caller that
+    // sends the wrong shape gets a named refusal rather than a schema error.
+    expect(response['required']).toEqual(['kind'])
+    const shape = response['properties'] as Record<string, unknown>
+    expect(shape['kind']).toMatchObject({ enum: ['answer', 'submit'] })
+    expect(shape['answers']).toMatchObject({ type: 'object' })
+    expect(shape['actionId']).toMatchObject({ type: 'string' })
+    expect(shape['values']).toMatchObject({ type: 'object' })
   })
 
   it('cherry_pair requires the payload and takes an optional device-name override', () => {

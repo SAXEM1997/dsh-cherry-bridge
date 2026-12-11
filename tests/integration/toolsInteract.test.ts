@@ -2415,6 +2415,157 @@ describe('issue #109: a rate-limited COMMAND explains itself', () => {
 
     await rig.stop()
   }, 20_000)
+
+  it('⑳f an empty `actionId` is refused in band, and nothing reaches the wire', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: { agents: [AGENT], sessions: [SESSION], pushInteractionOnRun: formInteraction() },
+    })
+    await rig.call('cherry_send', { device: 'dev-A', sessionId: 's-1', text: 'ask me', timeoutMs: 5_000 })
+
+    const refused = (await rig.call('cherry_respond', {
+      device: 'dev-A',
+      sessionId: 's-1',
+      interactionId: 'i-form',
+      // The action is the PEER's to validate, but an empty one cannot be an
+      // action at all: this is OUR own shape guard, so it fails without a dial.
+      response: { kind: 'submit', actionId: '   ' },
+    })) as { error?: string; message?: string }
+
+    expect(refused.error).toBe('invalid-response')
+    expect(refused.message).toContain('actionId')
+    expect(rig.fake.commandCallsFor('agent.interactions.respond')).toHaveLength(0)
+
+    await rig.stop()
+  }, 20_000)
+
+  it('⑳g a non-object `values` is refused in band, and nothing reaches the wire', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: { agents: [AGENT], sessions: [SESSION], pushInteractionOnRun: formInteraction() },
+    })
+    await rig.call('cherry_send', { device: 'dev-A', sessionId: 's-1', text: 'ask me', timeoutMs: 5_000 })
+
+    const refused = (await rig.call('cherry_respond', {
+      device: 'dev-A',
+      sessionId: 's-1',
+      interactionId: 'i-form',
+      response: { kind: 'submit', actionId: 'submit', values: 'db=postgres' },
+    })) as { error?: string; message?: string }
+
+    expect(refused.error).toBe('invalid-response')
+    expect(refused.message).toContain('values')
+    expect(rig.fake.commandCallsFor('agent.interactions.respond')).toHaveLength(0)
+
+    await rig.stop()
+  }, 20_000)
+
+  it('⑳h a value key the form has no field for surfaces the peer\'s own CONFLICT and fieldId', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: { agents: [AGENT], sessions: [SESSION], pushInteractionOnRun: formInteraction() },
+    })
+    await rig.call('cherry_send', { device: 'dev-A', sessionId: 's-1', text: 'ask me', timeoutMs: 5_000 })
+
+    // Value keys are the peer's too: the tool forwards them untouched, and the
+    // desktop's `invalidField` is what names the offending id.
+    const receipt = (await rig.call('cherry_respond', {
+      device: 'dev-A',
+      sessionId: 's-1',
+      interactionId: 'i-form',
+      response: { kind: 'submit', actionId: 'submit', values: { nope: 'x' } },
+    })) as { status: string; error?: { reason?: string; message?: string; data?: Record<string, unknown> } }
+
+    expect(receipt.status).toBe('rejected')
+    expect(receipt.error?.reason).toBe('CONFLICT')
+    expect(receipt.error?.message).toBe('Invalid or missing interaction field value')
+    expect(receipt.error?.data?.['fieldId']).toBe('nope')
+
+    await rig.stop()
+  }, 20_000)
+
+  it('⑳i an EXTERNALIZED form is reported as such, never as an empty one', async () => {
+    const externalized = questionInteraction({
+      interactionId: 'i-ref',
+      hasForm: true,
+      form: { version: 1, ref: { contentId: 'content-form-1' } },
+    })
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: { agents: [AGENT], sessions: [SESSION], interactions: [externalized] },
+    })
+
+    const listed = (await rig.call('cherry_interactions', {
+      device: 'dev-A',
+      sessionId: 's-1',
+    })) as { items: Array<Record<string, unknown>> }
+    const card = listed.items.find((item) => item['interactionId'] === 'i-ref')
+
+    expect(card?.['hasForm']).toBe(true)
+    // A caller that cannot read the form must be able to tell "no form" from
+    // "a form it cannot see" — so the projection says so instead of dropping it.
+    expect(card?.['form']).toEqual({ externalized: true, contentId: 'content-form-1' })
+
+    await rig.stop()
+  }, 20_000)
+
+  it('⑳j the form projection is bounded: lists capped and text clipped per site', async () => {
+    const many = <T>(count: number, make: (index: number) => T): T[] =>
+      Array.from({ length: count }, (_unused, index) => make(index))
+    const oversized = `field-${'x'.repeat(300)}-end`
+    // Exactly one over each cap: 65 fields, 33 steps, 17 actions, 33 options.
+    // The card stays small enough for the peer's 64 KiB `recordBytes` — a form
+    // that big would abort the connection, which is a different test.
+    const form = {
+      version: 1,
+      formType: 'question',
+      title: 't'.repeat(600),
+      steps: many(33, (index) => ({ id: `step-${index}`, fieldIds: [oversized] })),
+      fields: many(65, (index) => ({
+        id: index === 0 ? oversized : `f-${index}`,
+        kind: 'select',
+        label: index === 0 ? 'l'.repeat(600) : `L-${index}`,
+        ...(index === 0 ? { options: many(33, (option) => ({ value: `v-${option}`, label: `o-${option}` })) } : {}),
+      })),
+      actions: many(17, (index) => ({
+        id: `a-${index}`,
+        label: `L-${index}`,
+        tone: 'primary',
+        submitMode: 'always',
+      })),
+    }
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: {
+        agents: [AGENT],
+        sessions: [SESSION],
+        interactions: [questionInteraction({ interactionId: 'i-big', hasForm: true, form })],
+      },
+    })
+
+    const listed = (await rig.call('cherry_interactions', {
+      device: 'dev-A',
+      sessionId: 's-1',
+    })) as { items: Array<Record<string, unknown>> }
+    const projected = listed.items.find((item) => item['interactionId'] === 'i-big')!['form'] as Record<
+      string,
+      unknown
+    >
+
+    expect((projected['steps'] as unknown[]).length).toBe(32)
+    expect((projected['fields'] as unknown[]).length).toBe(64)
+    expect((projected['actions'] as unknown[]).length).toBe(16)
+    const firstField = (projected['fields'] as Array<Record<string, unknown>>)[0]!
+    expect((firstField['options'] as unknown[]).length).toBe(32)
+    // Clipped, not truncated silently: `clipText` names the dropped remainder.
+    expect(String(firstField['id'])).toContain('(+')
+    expect((firstField['label'] as string).length).toBeLessThan(600)
+    expect((projected['title'] as string).length).toBeLessThan(600)
+    const firstStep = (projected['steps'] as Array<Record<string, unknown>>)[0]!
+    expect(firstStep['fieldIds']).toEqual([String(firstField['id'])])
+
+    await rig.stop()
+  }, 20_000)
 })
 
 // ---------------------------------------------------------------------------
@@ -2520,5 +2671,195 @@ describe('issue #239: the receipt names the run and the command it started', () 
     // ledger is keyed on the id, not on the run.
     expect(rig.fake.commandCallsFor('agent.messages.send')[0]!['commandId']).toBe('caller-named-id')
     expect(result.commandId).toBe('caller-named-id')
+  }, 20_000)
+})
+
+// ---------------------------------------------------------------------------
+// #439 interaction forms: submit, and what the projection tells a caller
+// ---------------------------------------------------------------------------
+
+/** A question card that also carries a FORM, as protocol 0.13.0 serves it. */
+function formInteraction(overrides: Partial<FakeInteractionRecord> = {}): FakeInteractionRecord {
+  return {
+    ...questionInteraction({
+      interactionId: 'i-form',
+      hasForm: true,
+      toolName: 'AskUserQuestion',
+      form: {
+        version: 1,
+        formType: 'question',
+        title: 'Pick a database',
+        steps: [{ id: 'step-1', title: 'Storage', fieldIds: ['db'] }],
+        fields: [
+          {
+            id: 'db',
+            kind: 'select',
+            label: 'Which database?',
+            options: [
+              { value: 'postgres', label: 'Postgres' },
+              { value: 'sqlite', label: 'SQLite' },
+            ],
+          },
+        ],
+        actions: [
+          { id: 'submit', label: 'Submit', tone: 'primary', submitMode: 'always' },
+          { id: 'cancel', label: 'Cancel', tone: 'secondary', submitMode: 'always', isDismiss: true },
+        ],
+      },
+    }),
+    ...overrides,
+  }
+}
+
+describe('issue #439: interaction forms', () => {
+  it('⑳a without the hello bit a `submit` is refused in band, and never reaches the wire', async () => {
+    const rig = await makeRig({
+      // No `agentInteractionFormsVersion` in hello: the desktop predates forms.
+      agent: { agents: [AGENT], sessions: [SESSION], pushInteractionOnRun: formInteraction() },
+    })
+
+    const soft = (await rig.call('cherry_send', {
+      device: 'dev-A',
+      sessionId: 's-1',
+      text: 'ask me',
+      timeoutMs: 5_000,
+    })) as { status: string }
+    expect(soft.status).toBe('awaiting-interaction')
+
+    const refused = (await rig.call('cherry_respond', {
+      device: 'dev-A',
+      sessionId: 's-1',
+      interactionId: 'i-form',
+      response: { kind: 'submit', actionId: 'submit', values: { db: 'postgres' } },
+    })) as { error?: string; message?: string }
+
+    expect(refused.error).toBe('unsupported')
+    expect(refused.message).toContain('agentInteractionFormsVersion')
+    // Nothing was sent: the refusal happens BEFORE the wire, so the peer's own
+    // ledger never sees a body it would refuse.
+    expect(rig.fake.commandCallsFor('agent.interactions.respond')).toHaveLength(0)
+
+    await rig.stop()
+  }, 20_000)
+
+  it('⑳b with the bit, a `submit` carries the form action and the values verbatim', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: { agents: [AGENT], sessions: [SESSION], pushInteractionOnRun: formInteraction() },
+    })
+
+    await rig.call('cherry_send', { device: 'dev-A', sessionId: 's-1', text: 'ask me', timeoutMs: 5_000 })
+
+    const applied = (await rig.call('cherry_respond', {
+      device: 'dev-A',
+      sessionId: 's-1',
+      interactionId: 'i-form',
+      response: { kind: 'submit', actionId: 'submit', values: { db: 'postgres' } },
+    })) as { status: string }
+    expect(applied.status).toBe('applied')
+
+    const calls = rig.fake.commandCallsFor('agent.interactions.respond')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!['response']).toEqual({ kind: 'submit', actionId: 'submit', values: { db: 'postgres' } })
+    // The staleness triple still comes from the cache.
+    expect(calls[0]!['expectedRevision']).toBe('7')
+
+    await rig.stop()
+  }, 20_000)
+
+  it('⑳c a form action the card does not offer surfaces the peer\'s own CONFLICT', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: { agents: [AGENT], sessions: [SESSION], pushInteractionOnRun: formInteraction() },
+    })
+    await rig.call('cherry_send', { device: 'dev-A', sessionId: 's-1', text: 'ask me', timeoutMs: 5_000 })
+
+    // The tool does NOT pre-validate action ids: the form is the peer's, and a
+    // pre-check would refuse shapes a newer desktop accepts.
+    const receipt = (await rig.call('cherry_respond', {
+      device: 'dev-A',
+      sessionId: 's-1',
+      interactionId: 'i-form',
+      response: { kind: 'submit', actionId: 'nope' },
+    })) as { status: string; error?: { reason?: string; message?: string } }
+
+    expect(receipt.status).toBe('rejected')
+    expect(receipt.error?.reason).toBe('CONFLICT')
+    expect(receipt.error?.message).toBe('Unknown interaction action')
+
+    await rig.stop()
+  }, 20_000)
+
+  it('⑳d a `submit` retry replays the remembered body instead of re-deriving the triple', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: { agents: [AGENT], sessions: [SESSION], pushInteractionOnRun: formInteraction() },
+    })
+    await rig.call('cherry_send', { device: 'dev-A', sessionId: 's-1', text: 'ask me', timeoutMs: 5_000 })
+
+    const args = {
+      device: 'dev-A',
+      sessionId: 's-1',
+      interactionId: 'i-form',
+      response: { kind: 'submit', actionId: 'submit', values: { db: 'postgres' } },
+      commandId: 'cmd-submit-1',
+    }
+    const first = (await rig.call('cherry_respond', args)) as { status: string }
+    expect(first.status).toBe('applied')
+
+    const replay = (await rig.call('cherry_respond', args)) as { status: string }
+    expect(replay.status).toBe('applied')
+    // A replay is a new ARRIVAL carrying the SAME body — the peer's ledger is
+    // what makes it idempotent (one admitted command under that id, two
+    // arrivals; the ledger also holds this test's `cherry_send`).
+    const arrivals = rig.fake.commandCallsFor('agent.interactions.respond')
+    expect(arrivals).toHaveLength(2)
+    expect(arrivals[1]).toEqual(arrivals[0])
+    expect(rig.fake.admittedCommands.has('cmd-submit-1')).toBe(true)
+
+    await rig.stop()
+  }, 20_000)
+
+  it('⑳e the projection reports toolName, hasForm and the bounded form', async () => {
+    const rig = await makeRig({
+      hello: { capabilities: { agentInteractionFormsVersion: 1 } },
+      agent: {
+        agents: [AGENT],
+        sessions: [SESSION],
+        // Configured as a stored card so the LIST serves it with the detail.
+        interactions: [formInteraction()],
+      },
+    })
+
+    const listed = (await rig.call('cherry_interactions', {
+      device: 'dev-A',
+      sessionId: 's-1',
+    })) as { items: Array<Record<string, unknown>> }
+
+    const card = listed.items.find((item) => item['interactionId'] === 'i-form')
+    expect(card).toBeDefined()
+    expect(card!['toolName']).toBe('AskUserQuestion')
+    expect(card!['hasForm']).toBe(true)
+    const form = card!['form'] as Record<string, unknown>
+    expect(form['formType']).toBe('question')
+    expect(form['title']).toBe('Pick a database')
+    const actions = form['actions'] as Array<Record<string, unknown>>
+    expect(actions.map((action) => action['id'])).toEqual(['submit', 'cancel'])
+    expect(actions[1]!['isDismiss']).toBe(true)
+    const steps = form['steps'] as Array<Record<string, unknown>>
+    expect(steps[0]!['fieldIds']).toEqual(['db'])
+    // `interactionFormSchema.steps` is `{id, title?, fieldIds}` and nothing else.
+    expect(steps[0]).not.toHaveProperty('description')
+    // The version is the peer's literal, echoed rather than rewritten.
+    expect(form['version']).toBe(1)
+    const fields = form['fields'] as Array<Record<string, unknown>>
+    expect(fields[0]!['id']).toBe('db')
+    // A select's options are `{value, label}`: `value` is what a submit sends back.
+    const options = fields[0]!['options'] as Array<Record<string, unknown>>
+    expect(options.map((option) => option['value'])).toEqual(['postgres', 'sqlite'])
+    expect(options.map((option) => option['label'])).toEqual(['Postgres', 'SQLite'])
+    expect(options[0]).not.toHaveProperty('id')
+
+    await rig.stop()
   }, 20_000)
 })
