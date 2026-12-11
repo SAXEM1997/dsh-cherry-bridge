@@ -141,6 +141,12 @@ export interface DeviceSummary {
    * `targetId` is a public rendezvous name, not a credential.
    */
   relay?: { origin: string; targetId: string }
+  /**
+   * Why a configured relay is not being tried (#445): `'grant-required'` once
+   * the entry refused the upgrade with 401/403. Absent when the relay is not
+   * latched (or the device has no relay).
+   */
+  relayProblem?: 'grant-required'
 }
 
 /** The `device-state` SSE payload. */
@@ -182,6 +188,12 @@ export interface ConnectionLike {
    * when there is no live connection. It is never a reason to build one.
    */
   readonly limits?: EffectiveLimits
+  /**
+   * True once this connection's relay refused the upgrade with 401/403
+   * (#445). Optional so a state-only stand-in stays a valid `ConnectionLike`;
+   * absent reads as "not latched".
+   */
+  readonly relayGrantRequired?: boolean
   onState(cb: (state: DeviceState) => void): void
   /** Starts (or joins) the supervised lifecycle. */
   connect(): Promise<void> | unknown
@@ -862,6 +874,23 @@ function projectState(device: DeviceRecord, connect: (deviceId: string) => Conne
   }
 }
 
+/**
+ * The relay latch as the settings page sees it (#445). A missing connection, a
+ * disabled device or a pre-#445 stand-in all read as "not latched"; only a
+ * connection that actually carries the flag reports the problem.
+ */
+function relayProblemOf(
+  device: DeviceRecord,
+  connect: (deviceId: string) => ConnectionLike,
+): 'grant-required' | undefined {
+  if (!device.enabled) return undefined
+  try {
+    return connect(device.deviceId).relayGrantRequired === true ? 'grant-required' : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -1234,6 +1263,7 @@ function listDevices(res: HttpResponseLike, route: RouteContext): void {
  * per face is how a field ends up on one and not the others.
  */
 function deviceSummary(route: RouteContext, device: DeviceRecord): DeviceSummary {
+  const relayProblem = relayProblemOf(device, route.deps.connect)
   return {
     deviceId: device.deviceId,
     displayName: device.displayName,
@@ -1249,6 +1279,7 @@ function deviceSummary(route: RouteContext, device: DeviceRecord): DeviceSummary
     ...(device.relay === undefined
       ? {}
       : { relay: { origin: device.relay.origin, targetId: device.relay.targetId } }),
+    ...(relayProblem === undefined ? {} : { relayProblem }),
   }
 }
 

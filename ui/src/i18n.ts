@@ -89,6 +89,8 @@ const zh: Dict = {
   'device.field.ports': '每地址端口',
   'device.field.relay': '中继',
   'device.relay.only': '该设备没有直接地址，只通过中继连接。',
+  'device.relay.grantRequired':
+    '该中继入口需要 Cherry Cloud 访问许可，本插件无法出示；已停止重试。请在 Cherry Studio 改用自建中继，或改用官方 App 配对。',
   'device.ports.hint': '部分候选地址的端口与上方的端口不同；在「地址维护」里改动端口会把所有候选地址改为同一端口。',
   'device.ports.current': '当前端口映射：',
   'device.port.hint': '保持当前值会保留各地址自己的端口；改成新值会把所有候选地址重指到该端口。',
@@ -402,6 +404,8 @@ const en: Dict = {
   'device.field.ports': 'Ports per address',
   'device.field.relay': 'Relay',
   'device.relay.only': 'This device has no direct address; it is reached only through the relay.',
+  'device.relay.grantRequired':
+    'This relay entry is grant-protected (Cherry Cloud), and this plugin cannot present that grant. It will not be retried; point Cherry Studio at a self-hosted relay, or pair from the official app.',
   'device.ports.hint':
     'Some candidate addresses dial a different port than the one above; changing the port in address maintenance moves every candidate address to that one port.',
   'device.ports.current': 'Current port map:',

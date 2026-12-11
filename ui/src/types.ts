@@ -44,6 +44,12 @@ export interface DeviceSummary {
    * field existed.
    */
   relay?: { origin: string; targetId: string }
+  /**
+   * Why a configured relay is not being tried (#445): `'grant-required'` once
+   * the entry refused the upgrade with 401/403. Absent when the relay is not
+   * latched (or the record has no relay).
+   */
+  relayProblem?: 'grant-required'
   ports: Record<string, number>
   /**
    * The addresses the operator has FORGOTTEN (issues #185/#204): not dialed, and

@@ -1190,6 +1190,27 @@ describe('device card forgotten addresses', () => {
     expect(screen.getByText('https://relay.corp.example')).toBeTruthy()
   })
 
+  it('⑳c a grant-protected relay says it will not be retried', async () => {
+    await renderRecord({
+      ...base,
+      hosts: [],
+      ports: {},
+      port: 0,
+      relay: { origin: 'https://relay.corp.example', targetId: 'ef'.repeat(32) },
+      relayProblem: 'grant-required',
+    })
+
+    // The card must explain the SILENCE, not just the endpoint: an operator
+    // seeing a relay they configured and an offline device needs to know the
+    // plugin has stopped trying it (#445).
+    expect(
+      screen.getByText(
+        '该中继入口需要 Cherry Cloud 访问许可，本插件无法出示；已停止重试。请在 Cherry Studio 改用自建中继，或改用官方 App 配对。',
+      ),
+    ).toBeTruthy()
+    expect(screen.getByText('https://relay.corp.example')).toBeTruthy()
+  })
+
   it('#204h forgetting one address POSTs that host and renders the server record back', async () => {
     // The response's PORT deliberately differs from the record on screen: a
     // card that synthesised its own update (filter the host, append the mark)

@@ -36,12 +36,10 @@ to 2.2.8.
 | `pageItems` | 100 | the protocol's single-page hard cap; `hello` may negotiate smaller |
 | `unackedBytes` | 262,144 (256 KiB) | beyond this much un-acked delivery the peer HOLDS `agent.events`, terminal included; we ack at ¼ of it (hello value, else this) (#212) |
 
-Through 2.1.7 the desktop's `pageOf` pages by **count alone** (2.1.8's byte
-budget aside): `pageItems: 100` fat parts produced a record
-the transport killed — reading a complex session reset the connection. The
-byte-safe clamps (`defaults.ts`: a 4-bytes-per-char worst case over the peer's
-4,096-char `INLINE_TEXT_LIMIT`, +2 KiB margin) fix it; the effective page size
-is `min(negotiated pageItems, clamp)`.
+Through 2.1.7 `pageItems: 100` fat parts produced a record the transport
+killed; the byte-safe clamps (`defaults.ts`: 4-bytes-per-char over the peer's
+4,096-char `INLINE_TEXT_LIMIT`, +2 KiB) fix it; the effective page size is
+`min(negotiated pageItems, clamp)`.
 
 **Upstream context (#21854, shipped in 2.1.8).** A `PAGE_ITEM_BYTES` budget
 (62,279) was added to every paged `agent.*.list` face; an item that cannot fit
@@ -73,17 +71,15 @@ candidates — see [Device archive](#device-archive-schemeport-per-host).
 
 **Relay dialing (#438).** `@cherrystudio/relay-client@0.1.0` (pinned; deps
 `relay-protocol` + `@libp2p/utils`) reaches a desktop with no public address.
-It declares **no license** (`relay-client` and `relay-protocol` alike, while the
-protocol/transport pins are MIT) — an accepted risk recorded here, not a
-forgotten column: both are Cherry first-party packages pulled from the public
-registry, never redistributed by this tarball (they are `dependencies`,
-externalized in `dist`), and the answer is an upstream license, not a vendored
-copy. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
+It declares **no license** (`relay-client` and `relay-protocol` alike; the
+protocol/transport pins are MIT) — accepted: both are Cherry first-party
+packages pulled from the public registry, never redistributed by this tarball
+(they are `dependencies`, externalized in `dist`); the answer is an upstream
+license. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
 relay-ONLY (`endpoints: []`). Dial order: every direct candidate, THEN the relay
 once (a relay-only record walks straight to it) — and the DIRECT phase is
-bounded to ONE connect timeout when a relay exists (the official app races the
-relay at 5 s; we cap the walk instead): no candidate STARTS on a spent budget,
-and each admitted dial is clamped to what is left, so stale addresses cannot
+bounded to ONE connect timeout when a relay exists: no candidate STARTS on a
+spent budget, and each admitted dial is clamped to what is left, so stale addresses cannot
 starve the fallback. The budget bounds the WALK, not one attempt's handshake —
 the Noise/hello phase is bounded by the connection timeout and the rpc default.
 Pairing reserves the relay's slice the same way (`relayReserveMs`). A relay link is WATCHED like a socket (`stream.on('close')`
@@ -94,7 +90,11 @@ never clears it, and a re-pair under the same id is refused by the pin guard.
 A refused UPGRADE (401/403, read off the socket's last error: we never send a
 grant) is `relay-grant-required` — the official entry wants a Cherry Cloud
 grant we cannot mint, so the verdict names self-hosting instead of retrying;
-everything else is `relay-unreachable`. Both faces render the verdict through
+everything else is `relay-unreachable`. The pool LATCHES that refusal (#445):
+later attempts skip the relay (direct hosts still dial), `cherry_devices` and
+`GET /devices` report `relayProblem: 'grant-required'`, and only a close, an
+identity-mismatch or a new connection resets it — not the transient `offline`
+— the retry it suppresses. Both faces render it through
 ONE helper (`src/relay.ts`), which clips the peer-supplied origin.
 The `origin` rules are the PIN's (`relayOriginSchema`).
 

@@ -54,6 +54,13 @@ export interface FakeRelayOptions {
    * `wss:`; the client trusts it through `insecureTlsOptions`.
    */
   tls?: { key: Buffer | string; cert: Buffer | string }
+  /**
+   * The loopback port to bind; `0` (the default) picks a free one. A FIXED
+   * port lets a test dial the origin while the relay is DOWN and then bring
+   * the SAME origin up, which is how the "unreachable is not latched" case
+   * (#445) is pinned. The TLS scheme and origin follow the actual bound port.
+   */
+  port?: number
 }
 
 export interface FakeRelay {
@@ -64,6 +71,12 @@ export interface FakeRelay {
   readonly origin: string
   /** WebSocket upgrades this relay admitted. */
   readonly connections: number
+  /**
+   * Upgrade REQUESTS, admitted or refused. A grant-protected relay answers 401
+   * BEFORE the WebSocket opens, so `connections`/`rendezvous` never see that
+   * dial; this ledger is what proves "dialed once" for #445.
+   */
+  readonly upgrades: number
   /** Completed `pending` → `start` → `ready` handshakes. */
   readonly rendezvous: number
   /** Terminate every live socket: a relay that dies MID-SESSION (#438). */
@@ -93,6 +106,7 @@ export async function startFakeRelay(options: FakeRelayOptions): Promise<FakeRel
   /** Desktop sockets, so `stop()` ends sessions a test left open. */
   const peers = new Set<WebSocket>()
   let connections = 0
+  let upgrades = 0
   let rendezvous = 0
   let stopped = false
 
@@ -220,6 +234,7 @@ export async function startFakeRelay(options: FakeRelayOptions): Promise<FakeRel
   })
 
   server.on('upgrade', (request, socket, head) => {
+    upgrades += 1
     const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
     if (pathname !== rendezvousPath) {
       refuseUpgrade(socket, 404, 'Not Found')
@@ -249,7 +264,7 @@ export async function startFakeRelay(options: FakeRelayOptions): Promise<FakeRel
 
   const port = await new Promise<number>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(options.port ?? 0, '127.0.0.1', () => {
       server.removeListener('error', reject)
       resolve((server.address() as AddressInfo).port)
     })
@@ -267,6 +282,9 @@ export async function startFakeRelay(options: FakeRelayOptions): Promise<FakeRel
     },
     get connections() {
       return connections
+    },
+    get upgrades() {
+      return upgrades
     },
     get rendezvous() {
       return rendezvous

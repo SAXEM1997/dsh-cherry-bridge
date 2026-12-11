@@ -254,6 +254,12 @@ export interface CherryDeviceView {
    * caller never has to distinguish "absent" from "none".
    */
   forgottenHosts: string[]
+  /**
+   * A relay path this plugin will NOT retry (issue #445): `'grant-required'`
+   * after the entry refused the upgrade with 401/403. Absent when the relay is
+   * not latched (or the record has no relay).
+   */
+  relayProblem?: 'grant-required'
 }
 
 /** The shared `{device, state}` verdict (spec §6: 设备离线). */
@@ -4030,6 +4036,7 @@ export class CherryToolEngine {
    */
   async #deviceView(record: DeviceRecord): Promise<CherryDeviceView> {
     let state: DeviceState = record.enabled ? 'offline' : 'disabled'
+    let relayProblem: 'grant-required' | undefined
     if (record.enabled) {
       try {
         const connection = this.#deps.connect(record.deviceId)
@@ -4040,6 +4047,10 @@ export class CherryToolEngine {
           connection.state === 'connecting'
             ? await connection.waitForSettled(this.#deps.deviceSettleWaitMs ?? DEVICE_SETTLE_WAIT_MS)
             : connection.state
+        // Read the latch AFTER the settle wait: a grant refusal can land
+        // inside that window, and the row must report the state the wait was
+        // waiting for (#445 review).
+        if (connection.relayGrantRequired) relayProblem = 'grant-required'
       } catch (error) {
         // A device that cannot even be resolved to a connection still deserves a
         // truthful row; `offline` is the fallback verdict.
@@ -4054,6 +4065,7 @@ export class CherryToolEngine {
       hosts: record.hosts,
       port: record.port,
       forgottenHosts: record.forgottenHosts ?? [],
+      ...(relayProblem === undefined ? {} : { relayProblem }),
     }
   }
 

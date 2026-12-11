@@ -401,6 +401,40 @@ describe('① REST round-trip', () => {
     expect(plain[0]).not.toHaveProperty('relay')
   })
 
+  it('GET /devices reports a latched relay as `relayProblem` (#445)', async () => {
+    mount({
+      connect: () => ({ ...fakeConnection('offline'), relayGrantRequired: true }) as never,
+    })
+    store.upsert(
+      record({
+        hosts: [],
+        port: 0,
+        security: {},
+        ports: {},
+        relay: { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) },
+      }),
+    )
+
+    const res = await call('/devices')
+    expect(res.status).toBe(200)
+    const json = res.json as Array<Record<string, unknown>>
+    expect(json[0]?.relayProblem).toBe('grant-required')
+
+    // A normal connection (or a pre-#445 stand-in) must not grow the key.
+    mount()
+    store.upsert(
+      record({
+        hosts: [],
+        port: 0,
+        security: {},
+        ports: {},
+        relay: { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) },
+      }),
+    )
+    const plain = (await call('/devices')).json as Array<Record<string, unknown>>
+    expect(plain[0]).not.toHaveProperty('relayProblem')
+  })
+
   it('PATCH on a relay-only device refuses a hosts-only edit by NAME, and accepts one with its port', async () => {
     mount()
     store.upsert(
