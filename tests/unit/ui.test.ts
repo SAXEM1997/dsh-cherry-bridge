@@ -369,7 +369,7 @@ describe('pairing wizard', () => {
   const postPairingFailures = [
     ['unreachable', '无法连接 Cherry Studio，请确认桌面端已启动且与本机同网'],
     ['invalid-payload', '配对信息无效或已过期，请在 Cherry Studio 重新生成后重试'],
-    ['relay-only', '这是一张仅中继（Cherry Relay）的配对码，本版本无法通过中继连接。请在 Cherry Studio 打开局域网/VPN 访问后重新生成配对码'],
+    ['relay-grant-required', '这个中继入口需要 Cherry Cloud 访问许可，本插件无法出示。请在 Cherry Studio 把连接方式改成自建中继地址，或改用官方 App 配对'],
     ['rejected', '配对被拒绝——请核对桌面端显示的 6 位验证码是否与本页一致，并在 Cherry Studio 重新生成配对码后重试'],
     ['expired', '配对邀请已过期——请在 Cherry Studio 重新生成配对码后重试'],
   ] as const
@@ -1156,6 +1156,38 @@ describe('device card forgotten addresses', () => {
     ).toBeTruthy()
     // …and only the dialed host can be forgotten.
     expect(screen.getAllByRole('button', { name: forgetLabel })).toHaveLength(1)
+  })
+
+  it('⑳a shows the relay origin only when the record carries one', async () => {
+    const relayLabel = '中继'
+    await renderRecord(base)
+    // Absence is honest: a record without a relay must not grow an empty row.
+    expect(screen.queryByText(relayLabel)).toBeNull()
+
+    cleanup()
+    await renderRecord({
+      ...base,
+      relay: { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) },
+    })
+    expect(screen.getByText(relayLabel)).toBeTruthy()
+    expect(screen.getByText('https://relay.corp.example')).toBeTruthy()
+    // A record WITH hosts is not relay-only, so the warning stays away.
+    expect(screen.queryByText('该设备没有直接地址，只通过中继连接。')).toBeNull()
+  })
+
+  it('⑳b a relay-only record says it has no direct address, instead of showing an empty host list', async () => {
+    await renderRecord({
+      ...base,
+      hosts: [],
+      ports: {},
+      port: 0,
+      relay: { origin: 'https://relay.corp.example', targetId: 'cd'.repeat(32) },
+    })
+
+    // Without the hint the card reads as a broken archive: an empty address
+    // list and no explanation of how the device is reached at all.
+    expect(screen.getByText('该设备没有直接地址，只通过中继连接。')).toBeTruthy()
+    expect(screen.getByText('https://relay.corp.example')).toBeTruthy()
   })
 
   it('#204h forgetting one address POSTs that host and renders the server record back', async () => {

@@ -1,12 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Hash } from 'node:crypto'
 import { WebSocket } from 'ws'
+import { connectRelayStream } from '@cherrystudio/relay-client'
 import { connectSecureChannel, RemoteSocketStream } from '@cherrystudio/remote-transport'
 import type { ChannelOptions, SecureChannel } from '@cherrystudio/remote-transport'
-import { directEndpointUrl, advertisedEndpointSchema, uploadAckSchema, uploadTransferLimits } from '@cherrystudio/remote-protocol'
+import {
+  directEndpointUrl,
+  advertisedEndpointSchema,
+  relayEndpointSchema,
+  uploadAckSchema,
+  uploadTransferLimits,
+} from '@cherrystudio/remote-protocol'
+import type { RelayEndpoint } from '@cherrystudio/remote-protocol'
 import type { DirectEndpoint, UploadChunk } from '@cherrystudio/remote-protocol'
 import { failureReason, isChannelClosedError, JsonRpcClient, JsonRpcRequestError } from './rpc/jsonRpcClient.js'
 import type { JsonRpcRequestOptions } from './rpc/jsonRpcClient.js'
+import { relaySocketFactory } from './rpc/relaySocket.js'
 import { toRemoteSocket } from './rpc/wsAdapter.js'
 import { digestIdentity } from './diagnostics.js'
 import {
@@ -20,8 +29,35 @@ import {
   RATE_LIMIT_MAX_WAIT_MS,
 } from './defaults.js'
 import type { DeviceRecord } from './deviceStore.js'
-import { mergeAdvertisedEndpoints } from './deviceStore.js'
+import { mergeAdvertisedEndpoints, mergeAdvertisedRelay } from './deviceStore.js'
 import { clipText, LOG_TEXT_MAX } from './text.js'
+
+
+/**
+ * The relay dial's failure, in the pool's currency (#438). A refused UPGRADE
+ * (401/403, or the client's own grant error) is named as such: it means the
+ * entry is grant-protected, and this plugin never presents a Cherry Cloud
+ * grant, so retrying cannot change it. Everything else is reachability.
+ */
+/** The origin's cap in a relay verdict: pairing's `FAILURE_SEGMENT_MAX`, the one bound both faces share. */
+const RELAY_ORIGIN_MAX = 240
+
+function relayDialFailure(error: unknown, relay: RelayEndpoint, socketFailure: string | undefined): Error {
+  const message = error instanceof Error ? error.message : String(error)
+  // The status line lives only in the SOCKET's own last error: the relay client
+  // words a refused upgrade generically, and raises its grant error solely when
+  // it was handed a grant — which this plugin never has (see `relayFailure` in
+  // src/pairing.ts for the same reading).
+  const origin = clipText(relay.origin, RELAY_ORIGIN_MAX)
+  if (/\b40[13]\b/.test(socketFailure ?? '')) {
+    return new Error(
+      `relay ${origin} refused the connection (HTTP 401/403): the entry is grant-protected ` +
+        'and this plugin cannot present a Cherry Cloud access grant — self-host a relay and point ' +
+        'the desktop at it, or pair from the official Cherry Studio app',
+    )
+  }
+  return new Error(`relay ${origin} unreachable: ${message}`)
+}
 
 /**
  * Per-device persistent connection: the M1 capstone that owns the WebSocket,
@@ -189,6 +225,13 @@ export interface DeviceConnectionOptions {
    * swallowed with the rest of the enrichment's failures.
    */
   onAdvertisedEndpoints?: (endpoints: readonly DirectEndpoint[]) => void
+  /**
+   * The relay's write-back (#438), exactly like {@link onAdvertisedEndpoints}:
+   * called at most once per handshake with a NON-NULL advertisement, after the
+   * connection has merged it into `record`. The assembly persists it through
+   * `DeviceStore.learnRelay`, which also owns the "never clear on null" rule.
+   */
+  onAdvertisedRelay?: (relay: RelayEndpoint) => void
 }
 
 /**
@@ -694,7 +737,12 @@ class AllHostsUnreachableError extends Error {
     readonly hosts: readonly string[],
     readonly lastError: Error,
   ) {
-    super(`all candidate hosts unreachable (last: ${lastError.message})`)
+    super(
+      hosts.length === 0
+        ? // A relay-only record has no host to blame: the relay WAS the path.
+          `no direct address and the relay could not connect (last: ${lastError.message})`
+        : `all candidate hosts unreachable (last: ${lastError.message})`,
+    )
     this.name = 'AllHostsUnreachableError'
     Object.setPrototypeOf(this, new.target.prototype)
   }
@@ -816,15 +864,32 @@ function businessWindowFor(reportedInFlightRequests: number): number {
  * No length bound is needed here: one JSON-RPC record is capped at 64 KiB by
  * the transport, and the desktop's own snapshot is `addresses.slice(0, 32)`.
  */
-function advertisedEndpoints(result: unknown, desktopIdentity: string): DirectEndpoint[] {
-  const answer = result as { desktopIdentity?: unknown; endpoints?: readonly unknown[] | null }
-  if (answer.desktopIdentity !== desktopIdentity) return []
-  const accepted: DirectEndpoint[] = []
+/**
+ * The peer's `connection.endpoints` answer, validated (issue #143, #438): the
+ * identity pin is judged ONCE for both halves, then each endpoint and the relay
+ * are filtered by the pinned schemas independently — one junk entry never
+ * discards a good one, and a junk relay never discards the endpoints.
+ */
+function advertisedSnapshot(
+  result: unknown,
+  desktopIdentity: string,
+): { endpoints: DirectEndpoint[]; relay?: RelayEndpoint } {
+  const answer = result as {
+    desktopIdentity?: unknown
+    endpoints?: readonly unknown[] | null
+    relay?: unknown
+  }
+  // A NULL relay is the normal "listener not ready" answer, not a fault: the
+  // desktop assigns `relayEndpoint` on every status and only clears `relayReady`
+  // separately, so only a non-null object means anything to us.
+  if (answer.desktopIdentity !== desktopIdentity) return { endpoints: [] }
+  const endpoints: DirectEndpoint[] = []
   for (const raw of answer.endpoints ?? []) {
     const parsed = advertisedEndpointSchema.safeParse(raw)
-    if (parsed.success) accepted.push(parsed.data)
+    if (parsed.success) endpoints.push(parsed.data)
   }
-  return accepted
+  const relay = relayEndpointSchema.safeParse(answer.relay)
+  return relay.success ? { endpoints, relay: relay.data } : { endpoints }
 }
 
 /**
@@ -893,7 +958,12 @@ function defer<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject:
  */
 
 interface LiveLink {
-  ws: WebSocket
+  /**
+   * Tears down the TRANSPORT — a `ws` socket or a relay MessageStream (#438).
+   * A callback rather than the socket itself: the relay path has no WebSocket,
+   * and both teardown sites must keep working for either transport.
+   */
+  close(): void
   channel: SecureChannel
   client: JsonRpcClient
   controller: AbortController
@@ -960,6 +1030,7 @@ export class DeviceConnection {
   readonly #helloProtocolVersions: readonly number[]
   readonly #transportRetryWaitMs: number
   readonly #onAdvertisedEndpoints: ((endpoints: readonly DirectEndpoint[]) => void) | undefined
+  readonly #onAdvertisedRelay: ((relay: RelayEndpoint) => void) | undefined
   readonly #stateListeners = new Set<(state: DeviceState) => void>()
   /**
    * Callers parked in {@link waitForSettled}. Separate from the state listeners
@@ -1061,6 +1132,7 @@ export class DeviceConnection {
     this.#helloProtocolVersions = opts.helloProtocolVersions ?? this.#protocolVersions
     this.#transportRetryWaitMs = opts.transportRetryWaitMs ?? DEFAULT_TRANSPORT_RETRY_WAIT_MS
     this.#onAdvertisedEndpoints = opts.onAdvertisedEndpoints
+    this.#onAdvertisedRelay = opts.onAdvertisedRelay
     // ONE ack handler for the connection's lifetime: the registry re-attaches
     // it to every new client, and a chunk waiter exists only for the few
     // hundred milliseconds its own chunk is in flight.
@@ -1757,7 +1829,10 @@ export class DeviceConnection {
     // No candidates at all is the same §6 verdict as every candidate failing:
     // the operator must maintain the addresses. Reported through the same error
     // type so the hint fires identically.
-    if (this.record.hosts.length === 0) {
+    // A RELAY-ONLY record (#438) has no host to walk, but it is not broken: the
+    // relay below is its only path. Anything else with no host has nothing to
+    // dial at all.
+    if (this.record.hosts.length === 0 && this.record.relay === undefined) {
       throw new AllHostsUnreachableError(
         this.record.deviceId,
         this.record.hosts,
@@ -1830,6 +1905,47 @@ export class DeviceConnection {
         continue
       }
     }
+
+    // THE RELAY FALLBACK (#438). It is dialed only after EVERY direct candidate
+    // failed: a relay path pays an extra hop, so a reachable LAN address must
+    // never be preceded by it. A relay-only record reaches this point with an
+    // empty host list, i.e. immediately.
+    //
+    // This is where the official app's "direct first, relay after 5 s" becomes
+    // "direct first, relay after the direct walk": our direct walk is already
+    // bounded per candidate and as a whole (the pool's connect timeout), so a
+    // separate 5 s race would only spend the same time twice.
+    const relay = this.record.relay
+    if (relay !== undefined) {
+      if (!this.#running || epoch !== this.#epoch) throw new CancelledError()
+      let link: LiveLink
+      try {
+        link = await this.#dialRelay(relay, epoch)
+      } catch (error) {
+        if (error instanceof IdentityMismatchError || error instanceof CancelledError) throw error
+        // The relay is the LAST path: nothing follows it, so its failure ends
+        // the pass with the same §6 verdict a host walk produces, carrying the
+        // relay's own message so an operator sees why the fallback failed too.
+        throw new AllHostsUnreachableError(
+          this.record.deviceId,
+          this.record.hosts,
+          error instanceof Error ? error : new Error(String(error)),
+        )
+      }
+      this.#link = link
+      try {
+        await this.#handshake(link, epoch)
+        return
+      } catch (error) {
+        if (error instanceof CancelledError || !this.#running || epoch !== this.#epoch) {
+          this.#teardownLink()
+          throw new CancelledError()
+        }
+        this.#teardownLink()
+        throw error instanceof Error ? error : new Error(String(error))
+      }
+    }
+
     throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, lastError)
   }
 
@@ -1932,7 +2048,81 @@ export class DeviceConnection {
       maxInFlight: BUSINESS_MAX_IN_FLIGHT,
       ...(this.#rpcTimeoutMs === undefined ? {} : { timeoutMs: this.#rpcTimeoutMs }),
     })
-    return { ws, channel, client, controller, epoch }
+    return {
+      close: () => {
+        ws.close()
+      },
+      channel,
+      client,
+      controller,
+      epoch,
+    }
+  }
+
+  /**
+   * The RELAY dial (#438): rendezvous through the desktop's relay endpoint and
+   * run the SAME Noise channel and post-open checks the direct dial runs, so
+   * everything above this point is transport-blind.
+   *
+   * A failure is reported as itself. The pool's caller sees it wrapped in
+   * `AllHostsUnreachableError` (the relay is the last path), whose message keeps
+   * the relay's own words — a grant-protected entry says so instead of reading
+   * like a dead LAN address.
+   */
+  async #dialRelay(relay: RelayEndpoint, epoch: number): Promise<LiveLink> {
+    // One factory per attempt: it records the pre-open failure (e.g. a 401 from
+    // a grant-protected entry) so the verdict can name the real cause.
+    const createSocket = relaySocketFactory(this.#wsOptions ?? {})
+    const controller = new AbortController()
+    let stream: Awaited<ReturnType<typeof connectRelayStream>>
+    try {
+      stream = await connectRelayStream(relay.targetId, {
+        origin: relay.origin,
+        createSocket,
+        log: silentComponentLogger.forComponent('relay'),
+        signal: controller.signal,
+        timeoutMs: this.#connectTimeoutMs,
+      })
+    } catch (error) {
+      throw relayDialFailure(error, relay, createSocket.lastFailure())
+    }
+
+    let channel: SecureChannel
+    try {
+      channel = await this[CHANNEL_SEAM].connectSecureChannel(stream, {
+        identity: this.#identity,
+        logger: silentComponentLogger,
+        protocolVersions: [...this.#protocolVersions],
+        signal: controller.signal,
+        remoteIdentity: this.record.desktopIdentity,
+      })
+    } catch (error) {
+      void stream.close().catch(noop)
+      if (isPeerIdentityMismatch(error)) throw new IdentityMismatchError()
+      throw error instanceof Error ? error : new Error(String(error))
+    }
+
+    // The same pin check the direct dial makes: Noise verified the pinned static
+    // key, this is the defense-in-depth read-back.
+    if (channel.remoteIdentity !== this.record.desktopIdentity) {
+      void channel.close().catch(noop)
+      void stream.close().catch(noop)
+      throw new IdentityMismatchError()
+    }
+
+    const client = new JsonRpcClient(channel, {
+      maxInFlight: BUSINESS_MAX_IN_FLIGHT,
+      ...(this.#rpcTimeoutMs === undefined ? {} : { timeoutMs: this.#rpcTimeoutMs }),
+    })
+    return {
+      close: () => {
+        void stream.close().catch(noop)
+      },
+      channel,
+      client,
+      controller,
+      epoch,
+    }
   }
 
   /** hello (protocol confirmation) then authenticate (token acquisition). */
@@ -2004,7 +2194,7 @@ export class DeviceConnection {
       // tore down what it could see; this catches the just-dialed socket).
       client.dispose()
       void link.channel.close().catch(noop)
-      link.ws.close()
+      link.close()
       throw new CancelledError()
     }
 
@@ -2095,7 +2285,15 @@ export class DeviceConnection {
         { domain: 'agent' },
         ENDPOINTS_LEARN_TIMEOUT_MS,
       )
-      const endpoints = advertisedEndpoints(answer, this.record.desktopIdentity)
+      const snapshot = advertisedSnapshot(answer, this.record.desktopIdentity)
+      // The relay is learned BEFORE the endpoint empty-check: a relay-only
+      // desktop advertises no direct endpoint at all, and that is exactly the
+      // device whose relay must be remembered (issue #438).
+      if (snapshot.relay !== undefined) {
+        this.#onAdvertisedRelay?.(snapshot.relay)
+        mergeAdvertisedRelay(this.record, snapshot.relay)
+      }
+      const endpoints = snapshot.endpoints
       if (endpoints.length === 0) return
       const added = mergeAdvertisedEndpoints(this.record, endpoints)
       if (added > 0) {
@@ -2265,7 +2463,7 @@ export class DeviceConnection {
       link.client.disposeForLinkLoss()
       void link.channel.close().catch(noop)
       try {
-        link.ws.close()
+        link.close()
       } catch {
         // Already closed.
       }

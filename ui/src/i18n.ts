@@ -87,6 +87,8 @@ const zh: Dict = {
   'device.field.hosts': '主机地址',
   'device.hosts.hint': '多个候选地址用逗号分隔（整体替换）',
   'device.field.ports': '每地址端口',
+  'device.field.relay': '中继',
+  'device.relay.only': '该设备没有直接地址，只通过中继连接。',
   'device.ports.hint': '部分候选地址的端口与上方的端口不同；在「地址维护」里改动端口会把所有候选地址改为同一端口。',
   'device.ports.current': '当前端口映射：',
   'device.port.hint': '保持当前值会保留各地址自己的端口；改成新值会把所有候选地址重指到该端口。',
@@ -161,8 +163,10 @@ const zh: Dict = {
   'wizard.stage.expired': '配对邀请已过期——请在 Cherry Studio 重新生成配对码后重试',
   'wizard.stage.unreachable': '无法连接 Cherry Studio，请确认桌面端已启动且与本机同网',
   'wizard.stage.invalid-payload': '配对信息无效或已过期，请在 Cherry Studio 重新生成后重试',
-  'wizard.stage.relay-only':
-    '这是一张仅中继（Cherry Relay）的配对码，本版本无法通过中继连接。请在 Cherry Studio 打开局域网/VPN 访问后重新生成配对码',
+  'wizard.stage.relay-grant-required':
+    '这个中继入口需要 Cherry Cloud 访问许可，本插件无法出示。请在 Cherry Studio 把连接方式改成自建中继地址，或改用官方 App 配对',
+  'wizard.stage.relay-unreachable':
+    '中继地址连不上（TLS/端口/DNS）。请确认中继服务已启动，或改回局域网/VPN 访问后重新生成配对码',
   'wizard.stage.archive-quarantined':
     '设备档案无法读取（已保留为 .corrupt 副本）。请将该文件移开后重启或重新加载插件，再重试配对',
 
@@ -396,6 +400,8 @@ const en: Dict = {
   'device.field.hosts': 'Host addresses',
   'device.hosts.hint': 'Separate candidate addresses with commas (the whole list is replaced)',
   'device.field.ports': 'Ports per address',
+  'device.field.relay': 'Relay',
+  'device.relay.only': 'This device has no direct address; it is reached only through the relay.',
   'device.ports.hint':
     'Some candidate addresses dial a different port than the one above; changing the port in address maintenance moves every candidate address to that one port.',
   'device.ports.current': 'Current port map:',
@@ -461,8 +467,10 @@ const en: Dict = {
     'Cannot reach Cherry Studio. Make sure the desktop is running and on the same network as this machine.',
   'wizard.stage.invalid-payload':
     'The pairing payload is invalid or expired. Generate a new one in Cherry Studio and try again.',
-  'wizard.stage.relay-only':
-    'This invitation is reachable only through Cherry Relay, which this version cannot dial. Turn on LAN/VPN access in Cherry Studio and generate a new pairing code.',
+  'wizard.stage.relay-grant-required':
+    'This relay entry is grant-protected (Cherry Cloud), and this plugin cannot present that grant. Point Cherry Studio at a self-hosted relay, or pair from the official app.',
+  'wizard.stage.relay-unreachable':
+    'Cannot reach the relay (TLS, port or DNS). Check that the relay is running, or switch back to LAN/VPN access and generate a new pairing code.',
   'wizard.stage.archive-quarantined':
     'The device archive cannot be read (it was kept as a .corrupt copy). Move that file aside, restart or reload the plugin, then pair again.',
 

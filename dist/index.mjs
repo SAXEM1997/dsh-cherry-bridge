@@ -1,11 +1,12 @@
 import { homedir, hostname } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, sep } from "node:path";
 import { chmodSync, closeSync, copyFileSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { advertisedEndpointSchema, directEndpointUrl, jsonRpcNotificationSchema, jsonRpcRequestSchema, jsonRpcResponseSchema, pairingQrSchema, relayEndpointSchema, remoteFailureSchema, remoteLimits, uploadAckSchema, uploadTransferLimits } from "@cherrystudio/remote-protocol";
 import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { RemoteSocketStream, connectSecureChannel, createDeviceIdentity, deviceIdentityId } from "@cherrystudio/remote-transport";
 import { createHash, randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import { advertisedEndpointSchema, directEndpointUrl, jsonRpcNotificationSchema, jsonRpcRequestSchema, jsonRpcResponseSchema, pairingQrSchema, remoteFailureSchema, remoteLimits, uploadAckSchema, uploadTransferLimits } from "@cherrystudio/remote-protocol";
+import { connectRelayStream } from "@cherrystudio/relay-client";
 import { peerIdFromString } from "@libp2p/peer-id";
 /**
 * Adds the candidate addresses a peer ADVERTISED that this record does not
@@ -167,10 +168,12 @@ function assertValidRecord(disk) {
 	const missing = REQUIRED_KEYS.filter((key) => disk[key] === void 0);
 	if (missing.length > 0) throw new Error(`device archive entry is missing required field(s): ${missing.join(", ")}`);
 	if (!Array.isArray(disk.hosts)) throw new Error("device archive entry field hosts must be an array");
-	if (typeof disk.port !== "number" || !Number.isInteger(disk.port) || disk.port < 1 || disk.port > 65535) throw new Error("device archive entry field port must be an integer in 1..65535");
+	const relayOnly = disk.hosts.length === 0 && disk.relay !== void 0;
+	if (typeof disk.port !== "number" || !Number.isInteger(disk.port) || disk.port < 0 || disk.port > 65535 || disk.port === 0 && !relayOnly) throw new Error("device archive entry field port must be an integer in 1..65535 (0 only for a relay-only record)");
 	assertValidSecurity(disk.hosts, disk.security);
 	assertValidPorts(disk.hosts, disk.ports);
 	assertValidForgotten(disk.hosts, disk.forgottenHosts);
+	assertValidRelay(disk.relay);
 	if (disk.accessToken !== void 0 !== (disk.tokenExpiresAt !== void 0)) throw new Error("device archive entry must carry accessToken and tokenExpiresAt together or not at all");
 	return disk;
 }
@@ -240,6 +243,33 @@ function assertValidForgotten(hosts, forgotten) {
 		if (dialed.has(key)) throw new Error(`device archive entry names host "${entry}" in both hosts and forgottenHosts`);
 		seen.add(key);
 	}
+}
+/**
+* `relay` is judged by the PIN's own schema (issue #438), never by a local
+* re-implementation: the two official origins and the 64-hex `targetId` rule
+* are part of the protocol, and a second copy would drift silently. A failure
+* names the FIELD, not the value — an origin can embed a host an operator
+* considers sensitive.
+*/
+function assertValidRelay(relay) {
+	if (relay === void 0) return;
+	if (!relayEndpointSchema.safeParse(relay).success) throw new Error("device archive entry field relay must be a canonical HTTPS origin and a 64-hex targetId");
+}
+/**
+* Merge ONE advertised relay endpoint into a record (issue #438), the relay's
+* sibling of {@link mergeAdvertisedEndpoints}. Returns whether anything
+* changed; a `null`/absent advertisement writes nothing (a desktop publishes
+* `relay: null` whenever its listener is not ready, so an absent value is not a
+* decision to forget — see {@link DeviceRecord.relay}).
+*/
+function mergeAdvertisedRelay(record, relay) {
+	if (!relay) return false;
+	if (record.relay?.origin === relay.origin && record.relay?.targetId === relay.targetId) return false;
+	record.relay = {
+		origin: relay.origin,
+		targetId: relay.targetId
+	};
+	return true;
 }
 /**
 * Repairs ONE cross-build state on the READ path: a host listed in both
@@ -638,6 +668,25 @@ var DeviceStore = class {
 		next[index] = merged;
 		this.#persist(next);
 		return added;
+	}
+	/**
+	* Learn the desktop's relay endpoint (issue #438) — the relay's sibling of
+	* {@link learnEndpoints}, with the same pin guard: a mismatched
+	* `desktopIdentity` means the record was re-paired, and the relay belongs to
+	* the OLD desktop. A `null` advertisement is NOT a change (see
+	* {@link DeviceRecord.relay}). Returns whether the archive was written.
+	*/
+	learnRelay(deviceId, relay, desktopIdentity) {
+		const devices = this.#load();
+		const index = devices.findIndex((record) => record.deviceId === deviceId);
+		if (index < 0) return false;
+		if (devices[index].desktopIdentity !== desktopIdentity) return false;
+		const merged = structuredClone(devices[index]);
+		if (!mergeAdvertisedRelay(merged, relay)) return false;
+		const next = [...devices];
+		next[index] = merged;
+		this.#persist(next);
+		return true;
 	}
 	/**
 	* FORGETS addresses (issue #185): drops each named host from the dial list —
@@ -1468,6 +1517,106 @@ var JsonRpcClient = class {
 		pending.reject(error);
 	}
 };
+//#endregion
+//#region src/rpc/relaySocket.ts
+function relaySocketFactory(options = {}, Impl = WebSocket) {
+	let lastFailure;
+	const factory = ((url, protocols) => new RelayWebSocketAdapter(new Impl(url, protocols, options), (message) => {
+		lastFailure = message;
+	}));
+	factory.lastFailure = () => lastFailure;
+	return factory;
+}
+var RelayWebSocketAdapter = class {
+	#ws;
+	#message = /* @__PURE__ */ new Set();
+	#open = /* @__PURE__ */ new Set();
+	#close = /* @__PURE__ */ new Set();
+	#error = /* @__PURE__ */ new Set();
+	#opened = false;
+	#onFailure;
+	constructor(ws, onFailure) {
+		this.#ws = ws;
+		this.#onFailure = onFailure;
+		ws.binaryType = "arraybuffer";
+		ws.on("message", (data, isBinary) => {
+			const payload = isBinary ? binaryPayload(data) : textPayload(data);
+			for (const listener of [...this.#message]) listener({ data: payload });
+		});
+		ws.on("open", () => {
+			this.#opened = true;
+			for (const listener of [...this.#open]) listener();
+		});
+		ws.on("close", () => {
+			for (const listener of [...this.#close]) listener();
+		});
+		ws.on("error", (error) => {
+			this.#onFailure?.(error?.message ?? "");
+			for (const listener of [...this.#error]) listener();
+		});
+	}
+	get binaryType() {
+		return this.#ws.binaryType;
+	}
+	set binaryType(type) {
+		this.#ws.binaryType = type;
+	}
+	get readyState() {
+		return this.#ws.readyState;
+	}
+	get bufferedAmount() {
+		return this.#ws.bufferedAmount;
+	}
+	get protocol() {
+		return this.#ws.protocol;
+	}
+	send(data) {
+		if (this.#ws.readyState !== 1) return 0;
+		try {
+			this.#ws.send(data);
+			return;
+		} catch {
+			return 0;
+		}
+	}
+	close(code, reason) {
+		this.#ws.close(code, reason);
+	}
+	addEventListener(type, listener) {
+		if (type === "message") this.#message.add(listener);
+		else if (type === "close") this.#close.add(listener);
+		else if (type === "error") this.#error.add(listener);
+		else {
+			if (this.#opened) {
+				queueMicrotask(() => listener());
+				return;
+			}
+			this.#open.add(listener);
+		}
+	}
+	removeEventListener(type, listener) {
+		if (type === "message") this.#message.delete(listener);
+		else if (type === "close") this.#close.delete(listener);
+		else if (type === "error") this.#error.delete(listener);
+		else this.#open.delete(listener);
+	}
+};
+function textPayload(data) {
+	if (typeof data === "string") return data;
+	if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+	return String(data);
+}
+function binaryPayload(data) {
+	if (data instanceof ArrayBuffer) return data;
+	if (Array.isArray(data)) return toArrayBuffer(Buffer.concat(data));
+	if (data instanceof Uint8Array) return toArrayBuffer(data);
+	return toArrayBuffer(Buffer.from(data));
+}
+function toArrayBuffer(bytes) {
+	const copy = new Uint8Array(bytes.byteLength);
+	copy.set(bytes);
+	return copy.buffer;
+}
 //#endregion
 //#region src/rpc/wsAdapter.ts
 /**
@@ -2996,6 +3145,20 @@ const MESSAGE_TEXT_MAX_CHARS = 32768;
 //#endregion
 //#region src/connection.ts
 /**
+* The relay dial's failure, in the pool's currency (#438). A refused UPGRADE
+* (401/403, or the client's own grant error) is named as such: it means the
+* entry is grant-protected, and this plugin never presents a Cherry Cloud
+* grant, so retrying cannot change it. Everything else is reachability.
+*/
+/** The origin's cap in a relay verdict: pairing's `FAILURE_SEGMENT_MAX`, the one bound both faces share. */
+const RELAY_ORIGIN_MAX = 240;
+function relayDialFailure(error, relay, socketFailure) {
+	const message = error instanceof Error ? error.message : String(error);
+	const origin = clipText(relay.origin, RELAY_ORIGIN_MAX);
+	if (/\b40[13]\b/.test(socketFailure ?? "")) return /* @__PURE__ */ new Error(`relay ${origin} refused the connection (HTTP 401/403): the entry is grant-protected and this plugin cannot present a Cherry Cloud access grant — self-host a relay and point the desktop at it, or pair from the official Cherry Studio app`);
+	return /* @__PURE__ */ new Error(`relay ${origin} unreachable: ${message}`);
+}
+/**
 * The transport call the dial hands a socket to (see
 * {@link DeviceConnection}'s channel accessor). An exported SYMBOL rather than a
 * `#`-name: `#` members are invisible to reflection by design, and issue #28's
@@ -3384,7 +3547,7 @@ var AllHostsUnreachableError = class extends Error {
 	hosts;
 	lastError;
 	constructor(deviceId, hosts, lastError) {
-		super(`all candidate hosts unreachable (last: ${lastError.message})`);
+		super(hosts.length === 0 ? `no direct address and the relay could not connect (last: ${lastError.message})` : `all candidate hosts unreachable (last: ${lastError.message})`);
 		this.deviceId = deviceId;
 		this.hosts = hosts;
 		this.lastError = lastError;
@@ -3474,15 +3637,25 @@ function businessWindowFor(reportedInFlightRequests) {
 * No length bound is needed here: one JSON-RPC record is capped at 64 KiB by
 * the transport, and the desktop's own snapshot is `addresses.slice(0, 32)`.
 */
-function advertisedEndpoints(result, desktopIdentity) {
+/**
+* The peer's `connection.endpoints` answer, validated (issue #143, #438): the
+* identity pin is judged ONCE for both halves, then each endpoint and the relay
+* are filtered by the pinned schemas independently — one junk entry never
+* discards a good one, and a junk relay never discards the endpoints.
+*/
+function advertisedSnapshot(result, desktopIdentity) {
 	const answer = result;
-	if (answer.desktopIdentity !== desktopIdentity) return [];
-	const accepted = [];
+	if (answer.desktopIdentity !== desktopIdentity) return { endpoints: [] };
+	const endpoints = [];
 	for (const raw of answer.endpoints ?? []) {
 		const parsed = advertisedEndpointSchema.safeParse(raw);
-		if (parsed.success) accepted.push(parsed.data);
+		if (parsed.success) endpoints.push(parsed.data);
 	}
-	return accepted;
+	const relay = relayEndpointSchema.safeParse(answer.relay);
+	return relay.success ? {
+		endpoints,
+		relay: relay.data
+	} : { endpoints };
 }
 /**
 * The desktop's content-read allowance: 512/s, and the SAME in both generations
@@ -3566,6 +3739,7 @@ var DeviceConnection = class {
 	#helloProtocolVersions;
 	#transportRetryWaitMs;
 	#onAdvertisedEndpoints;
+	#onAdvertisedRelay;
 	#stateListeners = /* @__PURE__ */ new Set();
 	/**
 	* Callers parked in {@link waitForSettled}. Separate from the state listeners
@@ -3661,6 +3835,7 @@ var DeviceConnection = class {
 		this.#helloProtocolVersions = opts.helloProtocolVersions ?? this.#protocolVersions;
 		this.#transportRetryWaitMs = opts.transportRetryWaitMs ?? 5e3;
 		this.#onAdvertisedEndpoints = opts.onAdvertisedEndpoints;
+		this.#onAdvertisedRelay = opts.onAdvertisedRelay;
 		this.rpc.onNotification((method, params) => this.#onUploadNotification(method, params));
 	}
 	/**
@@ -4150,7 +4325,7 @@ var DeviceConnection = class {
 	*/
 	async #establish(epoch) {
 		this.#setState("connecting");
-		if (this.record.hosts.length === 0) throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, /* @__PURE__ */ new Error("the device record has no candidate hosts"));
+		if (this.record.hosts.length === 0 && this.record.relay === void 0) throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, /* @__PURE__ */ new Error("the device record has no candidate hosts"));
 		let lastError = /* @__PURE__ */ new Error(`device ${this.record.deviceId}: all candidate hosts unreachable`);
 		for (const host of this.#dialOrder()) {
 			if (!this.#running || epoch !== this.#epoch) throw new CancelledError();
@@ -4177,6 +4352,29 @@ var DeviceConnection = class {
 				this.#teardownLink();
 				lastError = error instanceof Error ? error : new Error(String(error));
 				continue;
+			}
+		}
+		const relay = this.record.relay;
+		if (relay !== void 0) {
+			if (!this.#running || epoch !== this.#epoch) throw new CancelledError();
+			let link;
+			try {
+				link = await this.#dialRelay(relay, epoch);
+			} catch (error) {
+				if (error instanceof IdentityMismatchError || error instanceof CancelledError) throw error;
+				throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, error instanceof Error ? error : new Error(String(error)));
+			}
+			this.#link = link;
+			try {
+				await this.#handshake(link, epoch);
+				return;
+			} catch (error) {
+				if (error instanceof CancelledError || !this.#running || epoch !== this.#epoch) {
+					this.#teardownLink();
+					throw new CancelledError();
+				}
+				this.#teardownLink();
+				throw error instanceof Error ? error : new Error(String(error));
 			}
 		}
 		throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, lastError);
@@ -4248,7 +4446,67 @@ var DeviceConnection = class {
 			...this.#rpcTimeoutMs === void 0 ? {} : { timeoutMs: this.#rpcTimeoutMs }
 		});
 		return {
-			ws,
+			close: () => {
+				ws.close();
+			},
+			channel,
+			client,
+			controller,
+			epoch
+		};
+	}
+	/**
+	* The RELAY dial (#438): rendezvous through the desktop's relay endpoint and
+	* run the SAME Noise channel and post-open checks the direct dial runs, so
+	* everything above this point is transport-blind.
+	*
+	* A failure is reported as itself. The pool's caller sees it wrapped in
+	* `AllHostsUnreachableError` (the relay is the last path), whose message keeps
+	* the relay's own words — a grant-protected entry says so instead of reading
+	* like a dead LAN address.
+	*/
+	async #dialRelay(relay, epoch) {
+		const createSocket = relaySocketFactory(this.#wsOptions ?? {});
+		const controller = new AbortController();
+		let stream;
+		try {
+			stream = await connectRelayStream(relay.targetId, {
+				origin: relay.origin,
+				createSocket,
+				log: silentComponentLogger$1.forComponent("relay"),
+				signal: controller.signal,
+				timeoutMs: this.#connectTimeoutMs
+			});
+		} catch (error) {
+			throw relayDialFailure(error, relay, createSocket.lastFailure());
+		}
+		let channel;
+		try {
+			channel = await this[CHANNEL_SEAM].connectSecureChannel(stream, {
+				identity: this.#identity,
+				logger: silentComponentLogger$1,
+				protocolVersions: [...this.#protocolVersions],
+				signal: controller.signal,
+				remoteIdentity: this.record.desktopIdentity
+			});
+		} catch (error) {
+			stream.close().catch(noop$1);
+			if (isPeerIdentityMismatch(error)) throw new IdentityMismatchError();
+			throw error instanceof Error ? error : new Error(String(error));
+		}
+		if (channel.remoteIdentity !== this.record.desktopIdentity) {
+			channel.close().catch(noop$1);
+			stream.close().catch(noop$1);
+			throw new IdentityMismatchError();
+		}
+		const client = new JsonRpcClient(channel, {
+			maxInFlight: BUSINESS_MAX_IN_FLIGHT,
+			...this.#rpcTimeoutMs === void 0 ? {} : { timeoutMs: this.#rpcTimeoutMs }
+		});
+		return {
+			close: () => {
+				stream.close().catch(noop$1);
+			},
 			channel,
 			client,
 			controller,
@@ -4289,7 +4547,7 @@ var DeviceConnection = class {
 		if (epoch !== this.#epoch) {
 			client.dispose();
 			link.channel.close().catch(noop$1);
-			link.ws.close();
+			link.close();
 			throw new CancelledError();
 		}
 		this.#token = auth.accessToken;
@@ -4346,7 +4604,12 @@ var DeviceConnection = class {
 	async #learnEndpoints(link, capability) {
 		if (capability !== 1) return;
 		try {
-			const endpoints = advertisedEndpoints(await this.#houseCall(link, "connection.endpoints", { domain: "agent" }, ENDPOINTS_LEARN_TIMEOUT_MS), this.record.desktopIdentity);
+			const snapshot = advertisedSnapshot(await this.#houseCall(link, "connection.endpoints", { domain: "agent" }, ENDPOINTS_LEARN_TIMEOUT_MS), this.record.desktopIdentity);
+			if (snapshot.relay !== void 0) {
+				this.#onAdvertisedRelay?.(snapshot.relay);
+				mergeAdvertisedRelay(this.record, snapshot.relay);
+			}
+			const endpoints = snapshot.endpoints;
 			if (endpoints.length === 0) return;
 			const added = mergeAdvertisedEndpoints(this.record, endpoints);
 			if (added > 0) console.info(`[cherry-remote] device ${this.record.deviceId} learned ${added} advertised endpoint(s)`);
@@ -4454,7 +4717,7 @@ var DeviceConnection = class {
 			link.client.disposeForLinkLoss();
 			link.channel.close().catch(noop$1);
 			try {
-				link.ws.close();
+				link.close();
 			} catch {}
 			link.controller.abort();
 		}
@@ -4751,21 +5014,6 @@ var PayloadError = class extends PairingError {
 		super("invalid-payload", `invalid pairing payload: ${message}`);
 	}
 };
-/**
-* A VALID v4 invitation whose only connection path is Cherry Relay.
-*
-* This is NOT `invalid-payload`: the payload is well-formed (the schema's own
-* refine accepts exactly this shape — `endpoints: []` plus a `relay`). It is
-* this build that cannot use it, so the verdict names the limitation and the
-* remedy instead of sending the caller looking for a malformed QR. Raised
-* before any socket, so the invitation is never spent (issue #437; dialing the
-* relay is #438).
-*/
-var RelayOnlyError = class extends PairingError {
-	constructor() {
-		super("relay-only", "this pairing invitation is reachable only through Cherry Relay (no direct endpoint). This version cannot dial a relay — enable LAN/VPN access on the desktop, or pair from a build that supports Cherry Relay.");
-	}
-};
 function invalid(message) {
 	throw new PayloadError(message);
 }
@@ -4855,9 +5103,9 @@ function parsePayload(payload) {
 	} catch {
 		invalid("payload field \"desktopIdentity\" is not a peer id");
 	}
-	if (qr.v === 4 && qr.endpoints.length === 0) throw new RelayOnlyError();
 	return {
 		candidates,
+		relay: qr.v === 4 ? qr.relay ?? void 0 : void 0,
 		invitationId: qr.invitationId,
 		invitationSecret: qr.invitationSecret,
 		desktopIdentity: qr.desktopIdentity,
@@ -5059,7 +5307,9 @@ async function dial(candidate, identity, desktopIdentity, protocolVersions, time
 			client: new JsonRpcClient(channel),
 			channel,
 			controller,
-			ws
+			close: () => {
+				ws.close();
+			}
 		};
 	} catch (error) {
 		controller.abort(error instanceof Error ? error : new Error(String(error)));
@@ -5069,12 +5319,96 @@ async function dial(candidate, identity, desktopIdentity, protocolVersions, time
 		clearTimeout(timer);
 	}
 }
+/**
+* One RELAY dial (issue #438): rendezvous through the desktop's relay endpoint,
+* then run the SAME Noise channel the direct path runs, so everything above
+* (claim, poll, persist) is transport-blind.
+*
+* The failure vocabulary is this side's, not the relay client's:
+* - the upgrade was REFUSED (401/403, or the client's own grant error) ⇒
+*   `relay-grant-required`. A grant-protected entry is exactly the official
+*   relay, and we have no Cherry Cloud credential to send it, so retrying is
+*   pointless and the remedy is "self-host a relay, or pair from the official
+*   app".
+* - anything else (DNS, TLS, a dead listener, a rendezvous timeout) ⇒
+*   `relay-unreachable`, naming the origin so the operator can check it.
+*
+* The 401 is read off the SOCKET the factory built, because the relay client
+* only maps a refused upgrade to its grant error when it had a grant to send —
+* and we never send one.
+*/
+async function dialRelay(relay, identity, desktopIdentity, protocolVersions, timeoutMs, wsOptions) {
+	const createSocket = relaySocketFactory(wsOptions ?? {});
+	const controller = new AbortController();
+	let timer;
+	const timedOut = new Promise((_, reject) => {
+		timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`timeout: relay ${relay.origin} timed out`)), timeoutMs);
+	});
+	try {
+		const connecting = (async () => {
+			const stream = await connectRelayStream(relay.targetId, {
+				origin: relay.origin,
+				createSocket,
+				log: silentComponentLogger.forComponent("relay"),
+				signal: controller.signal,
+				timeoutMs
+			});
+			try {
+				return await connectSecureChannel(stream, {
+					identity,
+					logger: silentComponentLogger,
+					protocolVersions: [...protocolVersions],
+					signal: controller.signal,
+					remoteIdentity: desktopIdentity
+				});
+			} catch (error) {
+				stream.close().catch(noop);
+				throw channelFailure(error instanceof Error ? error : new Error(String(error)));
+			}
+		})();
+		const channel = await Promise.race([connecting, timedOut.finally(() => controller.abort(/* @__PURE__ */ new Error("pairing relay connect timed out")))]);
+		return {
+			client: new JsonRpcClient(channel),
+			channel,
+			controller,
+			close: () => {
+				channel.close().catch(noop);
+			}
+		};
+	} catch (error) {
+		controller.abort(error instanceof Error ? error : new Error(String(error)));
+		throw relayFailure(error, relay, createSocket.lastFailure());
+	} finally {
+		clearTimeout(timer);
+	}
+}
+/**
+* The relay dial's verdict. A refused UPGRADE is the grant arm: the relay
+* answered, and its answer was "not without a credential". Everything else is
+* reachability. A channel failure AFTER `ready` keeps its `channel:` label —
+* the relay worked and the peer's identity/offer is what failed, which the
+* claim walk reports like any other candidate.
+*
+* The 401/403 is read off the SOCKET's own last error, never off the client's
+* message: `connectRelayStream` answers a refused upgrade with its generic
+* "Relay connection ended before ready", and its `RelayAccessGrantError` is
+* raised only when it was GIVEN a grant — which this plugin never is. The
+* adapter records the transport's wording (`relaySocketFactory.lastFailure`)
+* precisely because it is the one place the status line survives.
+*/
+function relayFailure(error, relay, socketFailure) {
+	const message = error instanceof Error ? error.message : String(error);
+	const origin = clipText(relay.origin, FAILURE_SEGMENT_MAX);
+	if (/\b40[13]\b/.test(socketFailure ?? "")) return new PairingError("relay-grant-required", `the relay at ${origin} refused the connection (HTTP 401/403): this entry is grant-protected, and this plugin cannot present a Cherry Cloud access grant. Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.`);
+	if (message.startsWith("channel:")) return error instanceof Error ? error : new Error(message);
+	return new PairingError("relay-unreachable", `relay ${origin} unreachable: ${message}`);
+}
 /** Destroys a temporary channel: client, Noise channel, socket, abort signal. */
 function destroy(temp) {
 	temp.client.dispose();
 	temp.channel.close().catch(noop);
 	try {
-		temp.ws.close();
+		temp.close();
 	} catch {}
 	temp.controller.abort();
 }
@@ -5120,7 +5454,8 @@ async function pairWithPayload(opts) {
 	const payload = parsePayload(opts.payload);
 	const onStatus = opts.onStatus ?? noop;
 	const report = (stage) => {
-		console.info(`[cherry-remote] pairing stage ${stage} (hosts: ${stageHosts(payload.candidates.map((candidate) => candidate.host))})`);
+		const where = payload.candidates.length > 0 ? stageHosts(payload.candidates.map((candidate) => candidate.host)) : `relay ${clipText(payload.relay?.origin ?? "", STAGE_HOSTS_CHARS)}`;
+		console.info(`[cherry-remote] pairing stage ${stage} (hosts: ${where})`);
 		onStatus(stage);
 	};
 	report("validate");
@@ -5131,9 +5466,19 @@ async function pairWithPayload(opts) {
 	const dialDeadline = performance.now() + dialBudgetMs;
 	report("connect");
 	const failures = [];
+	const targets = [...payload.candidates.map((candidate) => ({
+		kind: "direct",
+		port: candidate.port,
+		label: `${candidate.host}:${candidate.port}`,
+		dial: (timeoutMs) => dial(candidate, opts.identity, payload.desktopIdentity, offered, timeoutMs, opts.wsOptions)
+	})), ...payload.relay ? [{
+		kind: "relay",
+		label: `relay:${payload.relay.origin}`,
+		dial: (timeoutMs) => dialRelay(payload.relay, opts.identity, payload.desktopIdentity, offered, timeoutMs, opts.wsOptions)
+	}] : []];
 	let approved;
-	for (const candidate of payload.candidates) {
-		const label = `${candidate.host}:${candidate.port}`;
+	for (const target of targets) {
+		const { label } = target;
 		const remaining = dialDeadline - performance.now();
 		if (remaining <= 0) {
 			failures.push(failureSegment(label, `not attempted (the ${dialBudgetMs} ms dial budget was exhausted before this candidate)`));
@@ -5141,13 +5486,14 @@ async function pairWithPayload(opts) {
 		}
 		let temp;
 		try {
-			temp = await dial(candidate, opts.identity, payload.desktopIdentity, offered, Math.min(connectTimeoutMs, remaining), opts.wsOptions);
+			temp = await target.dial(Math.min(connectTimeoutMs, remaining));
 		} catch (error) {
+			if (target.kind === "relay" && error instanceof PairingError) throw error;
 			failures.push(failureSegment(label, error instanceof Error ? error.message : String(error)));
 			continue;
 		}
 		try {
-			approved = await claimAndAwait(temp.client, payload, offered, opts, report, candidate);
+			approved = await claimAndAwait(temp.client, payload, offered, opts, report, target);
 			destroy(temp);
 			break;
 		} catch (error) {
@@ -5156,7 +5502,7 @@ async function pairWithPayload(opts) {
 			failures.push(failureSegment(label, error instanceof Error ? error.message : String(error)));
 		}
 	}
-	if (approved === void 0) throw new PairingError("unreachable", `no candidate address could complete pairing (${failures.join("; ")})`);
+	if (approved === void 0) throw new PairingError("unreachable", `no connection path could complete pairing (${failures.join("; ")})`);
 	opts.store.upsert(approved);
 	return approved;
 }
@@ -5166,7 +5512,7 @@ async function pairWithPayload(opts) {
 * deviceId, grants and token (ruling 3) — the claim receipt carries the code
 * and nothing else.
 */
-async function claimAndAwait(client, payload, protocolVersions, opts, onStatus, candidate) {
+async function claimAndAwait(client, payload, protocolVersions, opts, onStatus, target) {
 	const deviceName = (opts.name ?? hostname()).slice(0, DEVICE_NAME_MAX);
 	try {
 		await client.request("connection.hello", { protocolVersions: [...protocolVersions] });
@@ -5200,7 +5546,7 @@ async function claimAndAwait(client, payload, protocolVersions, opts, onStatus, 
 		}
 		if (result.status === "rejected") throw new PairingError("rejected", "the desktop rejected this pairing request — verify that the 6-digit code shown on the desktop side matches the code this harness displayed, then generate a fresh pairing payload and try again");
 		if (result.status === "expired") throw new PairingError("expired", "the pairing invitation has expired — regenerate the pairing code in Cherry Studio (the remote-access QR/payload) and retry");
-		if (result.status === "approved") return recordFrom(payload, result, deviceName, candidate);
+		if (result.status === "approved") return recordFrom(payload, result, deviceName, target);
 		if (Date.now() >= deadline) throw new PairingError("expired", "the pairing invitation expired while waiting for approval — regenerate the pairing code in Cherry Studio and retry");
 		await sleep$1(interval);
 	}
@@ -5231,12 +5577,14 @@ function recordFrom(payload, approved, deviceName, winner) {
 	if (grants.length === 0) throw new PairingError("rejected", "the desktop approved no agent capability for this device");
 	const tokenExpiresAt = Date.parse(approved.expiresAt);
 	if (!Number.isFinite(tokenExpiresAt)) throw new PairingError("rejected", `the desktop approved the pairing with an unreadable token expiry (${JSON.stringify(approved.expiresAt)}); re-pair the device`);
+	const port = winner?.port ?? payload.candidates[0]?.port ?? 0;
 	return {
 		schemaVersion: 4,
+		...payload.relay ? { relay: payload.relay } : {},
 		deviceId: approved.deviceId,
 		displayName: deviceName,
 		hosts: payload.candidates.map((candidate) => candidate.host),
-		port: winner.port,
+		port,
 		security: Object.fromEntries(payload.candidates.map((candidate) => [candidate.host, candidate.security])),
 		ports: Object.fromEntries(payload.candidates.map((candidate) => [candidate.host, candidate.port])),
 		desktopIdentity: payload.desktopIdentity,
@@ -11652,7 +12000,7 @@ var CherryToolEngine = class {
 	#pairTool() {
 		return defineCherryTool({
 			name: "cherry_pair",
-			description: "Pair this harness with a Cherry Studio desktop from its pairing information. The desktop shows only a QR CODE: scan it (WeChat, a browser) and paste the pairing information that page displays. The 6-digit `verificationCode` the desktop displays is returned so the user can confirm it matches. Every outcome is a RESULT, never an error: `status` is \"approved\" (with the new device id), or the terminal \"rejected\"/\"expired\" verdict, or this plugin's own \"invalid-payload\"/\"relay-only\"/\"unreachable\", or \"archive-quarantined\" when the device archive is unreadable and must be moved aside by hand. Pairing can take up to a minute — it waits for the user to approve on the desktop.",
+			description: "Pair this harness with a Cherry Studio desktop from its pairing information. The desktop shows only a QR CODE: scan it (WeChat, a browser) and paste the pairing information that page displays. The 6-digit `verificationCode` the desktop displays is returned so the user can confirm it matches. Every outcome is a RESULT, never an error: `status` is \"approved\" (with the new device id), or the terminal \"rejected\"/\"expired\" verdict, or this plugin's own \"invalid-payload\"/\"unreachable\", the relay verdicts \"relay-grant-required\"/\"relay-unreachable\", or \"archive-quarantined\" when the device archive is unreadable and must be moved aside by hand. Pairing can take up to a minute — it waits for the user to approve on the desktop.",
 			parameters: {
 				type: "object",
 				properties: {
@@ -14764,14 +15112,16 @@ function projectState(device, connect) {
 }
 /**
 * Maps a pairing failure to the HTTP verdict; a local refusal is not a peer
-* failure. `relay-only` rides with `invalid-payload` on 400: both are this
-* side's verdict about the PAYLOAD (one says it is malformed, the other that
-* it is valid but names a transport this build lacks), and neither is the
-* peer answering 5xx.
+* failure. `invalid-payload` and `relay-grant-required` ride on 400 — the first
+* is this side's judgement of the PAYLOAD, the second is a judgement about the
+* ENTRY (it wants a credential we can never present, so the caller must change
+* the desktop's configuration). `relay-unreachable` is REACHABILITY, the same
+* class as a plain `unreachable` (502): nothing about the payload or the entry
+* is wrong, and a retry at a later moment can succeed.
 */
 function pairingVerdict(error) {
 	if (error instanceof PairingError) {
-		if (error.kind === "invalid-payload" || error.kind === "relay-only") return {
+		if (error.kind === "invalid-payload" || error.kind === "relay-grant-required") return {
 			status: 400,
 			error: error.kind,
 			message: error.message
@@ -15076,7 +15426,11 @@ function deviceSummary(route, device) {
 		port: device.port,
 		security: { ...device.security },
 		ports: { ...device.ports },
-		forgottenHosts: [...device.forgottenHosts ?? []]
+		forgottenHosts: [...device.forgottenHosts ?? []],
+		...device.relay === void 0 ? {} : { relay: {
+			origin: device.relay.origin,
+			targetId: device.relay.targetId
+		} }
 	};
 }
 /**
@@ -16094,6 +16448,9 @@ function connectionFor(deviceId) {
 		...state.wsTls === void 0 ? {} : { wsOptions: state.wsTls },
 		onAdvertisedEndpoints: (endpoints) => {
 			state.store.learnEndpoints(deviceId, endpoints, record.desktopIdentity);
+		},
+		onAdvertisedRelay: (relay) => {
+			state.store.learnRelay(deviceId, relay, record.desktopIdentity);
 		}
 	});
 	state.connectionsBuilt += 1;

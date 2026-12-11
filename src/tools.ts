@@ -1700,8 +1700,10 @@ export interface CherryPairRequest {
  *
  * The pairing is a CONVERSATION with a human: every terminal state is an ANSWER
  * the caller acts on, never a thrown error. `rejected` and `expired` are the
- * peer's verdicts; `invalid-payload`, `relay-only` (a v4 invitation with no
- * direct endpoint, #437) and `unreachable` are this plugin's own. All five still
+ * peer's verdicts; `invalid-payload`, `unreachable`, and the relay pair
+ * `relay-grant-required` (the entry wants a Cherry Cloud grant we cannot
+ * present) / `relay-unreachable` (the relay itself could not be reached) are
+ * this plugin's own. All of them still
  * carry the verification code when one had already been surfaced — the code is
  * exactly what the user is comparing when they decide.
  */
@@ -7903,7 +7905,8 @@ export class CherryToolEngine {
         'page displays. The 6-digit `verificationCode` the desktop displays is returned so ' +
         'the user can confirm it matches. Every outcome is a RESULT, never an error: `status` is ' +
         '"approved" (with the new device id), or the terminal "rejected"/"expired" verdict, or ' +
-        'this plugin\'s own "invalid-payload"/"relay-only"/"unreachable", or ' +
+        'this plugin\'s own "invalid-payload"/"unreachable", the relay verdicts ' +
+        '"relay-grant-required"/"relay-unreachable", or ' +
         '"archive-quarantined" when the ' +
         'device archive is unreadable and must be moved aside by hand. Pairing can take up to a ' +
         'minute — it waits for the user to approve on the desktop.',

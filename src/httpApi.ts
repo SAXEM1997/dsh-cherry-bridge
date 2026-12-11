@@ -134,6 +134,13 @@ export interface DeviceSummary {
    * credential.
    */
   forgottenHosts: string[]
+  /**
+   * The device's Cherry Relay endpoint (#438), when it has one. Reported
+   * because it is the ONLY path to a relay-only device: an operator looking at
+   * an `offline` card needs to see whether a fallback exists at all. The
+   * `targetId` is a public rendezvous name, not a credential.
+   */
+  relay?: { origin: string; targetId: string }
 }
 
 /** The `device-state` SSE payload. */
@@ -859,14 +866,16 @@ function projectState(device: DeviceRecord, connect: (deviceId: string) => Conne
 
 /**
  * Maps a pairing failure to the HTTP verdict; a local refusal is not a peer
- * failure. `relay-only` rides with `invalid-payload` on 400: both are this
- * side's verdict about the PAYLOAD (one says it is malformed, the other that
- * it is valid but names a transport this build lacks), and neither is the
- * peer answering 5xx.
+ * failure. `invalid-payload` and `relay-grant-required` ride on 400 — the first
+ * is this side's judgement of the PAYLOAD, the second is a judgement about the
+ * ENTRY (it wants a credential we can never present, so the caller must change
+ * the desktop's configuration). `relay-unreachable` is REACHABILITY, the same
+ * class as a plain `unreachable` (502): nothing about the payload or the entry
+ * is wrong, and a retry at a later moment can succeed.
  */
 function pairingVerdict(error: unknown): { status: number; error: string; message: string } {
   if (error instanceof PairingError) {
-    if (error.kind === 'invalid-payload' || error.kind === 'relay-only') {
+    if (error.kind === 'invalid-payload' || error.kind === 'relay-grant-required') {
       return { status: 400, error: error.kind, message: error.message }
     }
     return { status: 502, error: error.kind, message: error.message }
@@ -1235,6 +1244,9 @@ function deviceSummary(route: RouteContext, device: DeviceRecord): DeviceSummary
     // An empty list is the honest "none", not an absent key: the page renders
     // the forgotten row only when it is non-empty.
     forgottenHosts: [...(device.forgottenHosts ?? [])],
+    ...(device.relay === undefined
+      ? {}
+      : { relay: { origin: device.relay.origin, targetId: device.relay.targetId } }),
   }
 }
 

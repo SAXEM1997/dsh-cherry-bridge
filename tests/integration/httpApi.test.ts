@@ -371,6 +371,36 @@ describe('① REST round-trip', () => {
     expect(res.body).not.toContain('tokenExpiresAt')
   })
 
+  it('GET /devices reports a stored relay endpoint (and nothing else new) for a relay-only device', async () => {
+    mount()
+    store.upsert(
+      record({
+        hosts: [],
+        port: 0,
+        security: {},
+        ports: {},
+        relay: { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) },
+      }),
+    )
+
+    const first = await call('/devices')
+    expect(first.status).toBe(200)
+    const json = first.json as Array<Record<string, unknown>>
+    // The relay is the only path to this device, so an `offline` card with no
+    // addresses needs it to explain itself (#438). It is public rendezvous
+    // metadata — the targetId is a hash, the origin a URL — so it rides the
+    // same projection as the address maps.
+    expect(json[0]?.relay).toEqual({
+      origin: 'https://relay.corp.example',
+      targetId: 'ab'.repeat(32),
+    })
+    // A record WITHOUT one must not grow the key: absence stays the honest
+    // "no relay" for every pre-#438 archive.
+    store.upsert(record({ relay: undefined }))
+    const plain = (await call('/devices')).json as Array<Record<string, unknown>>
+    expect(plain[0]).not.toHaveProperty('relay')
+  })
+
   it('POST /pair returns 202 + claimId immediately and pushes progress over SSE', async () => {
     mount()
     const res = new FakeResponse()

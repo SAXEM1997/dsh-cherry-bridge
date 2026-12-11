@@ -312,11 +312,25 @@ export function DeviceCard({ device, state, onSaved, onRemoved }: DeviceCardProp
             <dd className="cherry-mono">{addressList}</dd>
           </>
         )}
+        {/* Only when the record HAS one: absence is the honest "no relay", and
+            an empty row on every card would be noise (#438). */}
+        {device.relay !== undefined && (
+          <>
+            <dt>{t('device.field.relay')}</dt>
+            <dd className="cherry-mono">{device.relay.origin}</dd>
+          </>
+        )}
         <dt>{t('device.field.id')}</dt>
         <dd className="cherry-mono">{device.deviceId}</dd>
       </dl>
 
       {forgottenHosts.length > 0 && <p className="cherry-hint">{t('device.forgotten.hint')}</p>}
+
+      {/* A relay-only device has NO direct address: without this line the card
+          would show an empty host list and read as a broken record (#438). */}
+      {device.relay !== undefined && device.hosts.length === 0 && (
+        <p className="cherry-hint">{t('device.relay.only')}</p>
+      )}
 
       {mixedPorts && <p className="cherry-hint">{t('device.ports.hint')}</p>}
 

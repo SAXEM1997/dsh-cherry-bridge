@@ -740,3 +740,28 @@ A–G 各节要真人 + Electron 端批准，无法被 CI 化；下表只记录�
 - **本地粘贴 / 未上传附件（旧式 `data` part）**：协议上没有 `contentId`，只能人工粘贴后走一遍。
 - **文本路由拒绝**：需要一个只声明文本输入的模型路由。
 - 第二部分其余小节（配对、交互应答、断连恢复、多设备、`/scope`、语言切换）本轮没有重跑：它们不在 0.3.2 的改动面上。
+
+## 0.7.0 补充（#438 · Cherry Relay 拨号）
+
+Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是一个真的会合服务端，
+`tests/integration/fakeRelaySmoke.test.ts` 证明它 + 生产 `relay-client` 能通，
+`⑰b`/`⑰f` 钉「401 ⇒ grant-required」「连不上 ⇒ unreachable」，`⑰g` 证明二维码只有
+`relay` 也能配对成功，`⑳`（connection）证明存档里的 relay-only 记录能真的连上。
+**真机要验的是「桌面端那一侧」**：
+
+准备：一台 2.2.7+ 桌面（relay 配置项在 `feature.remote_access.relay_*`，自建填
+`relay_mode: custom` + `relay_origin`），以及一个跑起来的 relay（`_research/cherry-studio-relay-server`
+的 Bun 实现即可，`http://<host>:8787` 起、绑 TLS 或用反代提供 https）。
+
+| 步骤 | 期望 | 证据 |
+| --- | --- | --- |
+| 桌面端把连接方式设为「中继」→ 出二维码 | 二维码是 `v:4`、`endpoints: []`、带 `relay` | 桌面端界面（二维码内容不在协议里） |
+| `cherry_pair` 贴这张二维码 | `paired`，返回的 `record.relay` = 该 origin/targetId，`hosts: []`、`port: 0` | 工具结果 |
+| 对这台 relay-only 设备直接 `cherry_send` | `connecting` 后 `connected`；消息送达 | 工具结果 + 桌面端会话 |
+| 桌面端把 relay 指到**官方**入口后重新配对 | 明确失败 `relay-grant-required`，文案含「self-host / 官方 App」，不是超时 | 工具错误 |
+| 中继进程关掉后配对 | `relay-unreachable`，错误里带中继 origin | 工具错误 |
+| 先用直连配一次（v3 二维码），再在桌面端开 relay | 不需要重新配对：下一次握手学到 `relay`，`GET /devices` 出现「中继」行 | 设置页 / `GET /devices` |
+| 设置页 | relay-only 设备显示「中继 + origin」和「没有直接地址」提示；有直连地址的只显示中继行 | 设置页截图 |
+
+失败时的第一手判断：`relay-grant-required` = 对端入口要求 Cherry Cloud 许可（我们永远不送 grant），
+换自建入口；`relay-unreachable` = 会合地址连不上（TLS/端口/DNS），不是许可问题。

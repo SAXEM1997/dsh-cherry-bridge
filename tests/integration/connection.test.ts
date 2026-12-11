@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
+import type { AddressInfo } from 'node:net'
 import type { ComponentLogger, Logger } from '@libp2p/interface'
 import {
   connectSecureChannel,
@@ -21,9 +22,12 @@ import {
 } from '../../src/connection.js'
 import type { DeviceState, EffectiveLimits, WsDialOptions } from '../../src/connection.js'
 import { DEVICE_SETTLE_WAIT_MS } from '../../src/defaults.js'
-import type { DirectEndpoint } from '@cherrystudio/remote-protocol'
+import type { DirectEndpoint, RelayEndpoint } from '@cherrystudio/remote-protocol'
 import { FakeCherry, maxRequestsInAnyOneSecondWindow } from '../loopback/fakeCherry.js'
 import { makeDualPeer, insecureTlsOptions, type DualPeer } from '../helpers/tls/dualPeer.js'
+import { startFakeRelay } from '../loopback/fakeRelay.js'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
 
 /**
@@ -120,6 +124,8 @@ interface ConnectionOptions {
   wsOptions?: WsDialOptions
   /** The assembly's persist seam (issue #143); unset in every other case. */
   onAdvertisedEndpoints?: (endpoints: readonly DirectEndpoint[]) => void
+  /** The relay's seam (#438), forwarded verbatim. */
+  onAdvertisedRelay?: (relay: RelayEndpoint) => void
 }
 
 function makeConnection(opts: ConnectionOptions): DeviceConnection {
@@ -2461,12 +2467,22 @@ describe("the desktop's advertised endpoints (issue #143)", () => {
    * a client that asked and discarded, and one that never asked, look identical
    * from the archive alone.
    */
-  function collector(): { learned: DirectEndpoint[]; onAdvertisedEndpoints: (e: readonly DirectEndpoint[]) => void } {
+  function collector(): {
+    learned: DirectEndpoint[]
+    relays: RelayEndpoint[]
+    onAdvertisedEndpoints: (e: readonly DirectEndpoint[]) => void
+    onAdvertisedRelay: (relay: RelayEndpoint) => void
+  } {
     const learned: DirectEndpoint[] = []
+    const relays: RelayEndpoint[] = []
     return {
       learned,
+      relays,
       onAdvertisedEndpoints: (endpoints) => {
         learned.push(...endpoints)
+      },
+      onAdvertisedRelay: (relay) => {
+        relays.push(relay)
       },
     }
   }
@@ -2724,4 +2740,152 @@ describe("the desktop's advertised endpoints (issue #143)", () => {
       '[cherry-remote] device dev-test learned 1 advertised endpoint(s)',
     ])
   }, 15_000)
+
+  it('⑲a learns the relay from the SAME answer and merges it into the record', async () => {
+    const identity = await createDeviceIdentity()
+    const relay = { origin: 'https://relay.corp.example', targetId: 'cd'.repeat(32) }
+    const fakeInfo = await makeFake({
+      hello: { capabilities: { connectionEndpointsVersion: 1 } },
+      // NO endpoints at all: a relay-only desktop, the shape that must still
+      // teach us the relay (the endpoints empty-check runs after this now).
+      endpoints: { endpoints: [], relay },
+    })
+    const record = recordFor(fakeInfo)
+    const { learned, relays, onAdvertisedEndpoints, onAdvertisedRelay } = collector()
+    const connection = makeConnection({
+      identity,
+      record,
+      onAdvertisedEndpoints,
+      onAdvertisedRelay,
+    })
+
+    await connection.connect()
+
+    expect(fakeInfo.fake.methodCount('connection.endpoints')).toBe(1)
+    expect(relays).toEqual([relay])
+    // The in-memory record is updated too, so this instance's NEXT reconnect
+    // falls back to the relay even though no endpoint arrived.
+    expect(record.relay).toEqual(relay)
+    expect(learned).toEqual([])
+  }, 15_000)
+
+  it('⑲b a NULL advertisement is not a lesson: no callback, and a stored relay survives', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake({
+      hello: { capabilities: { connectionEndpointsVersion: 1 } },
+      endpoints: { endpoints: [], relay: null },
+    })
+    const stored = { origin: 'https://relay.corp.example', targetId: 'ef'.repeat(32) }
+    const record = recordFor(fakeInfo, { relay: stored })
+    const { relays, onAdvertisedEndpoints, onAdvertisedRelay } = collector()
+    const connection = makeConnection({
+      identity,
+      record,
+      onAdvertisedEndpoints,
+      onAdvertisedRelay,
+    })
+
+    await connection.connect()
+
+    // `relay: null` is the desktop's "listener not ready", not a decision to
+    // forget: the last known relay is still the only path to a relay-only
+    // device, and a transient null must not strip it.
+    expect(relays).toEqual([])
+    expect(record.relay).toEqual(stored)
+  }, 15_000)
+})
+
+const RELAY_TLS_KEY = fileURLToPath(new URL('../helpers/tls/key.pem', import.meta.url))
+const RELAY_TLS_CERT = fileURLToPath(new URL('../helpers/tls/cert.pem', import.meta.url))
+
+describe('the relay path (issue #438)', () => {
+  it('⑳ a relay-only record connects THROUGH the relay: the relay is its whole path', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    // The desktop end is the REAL FakeCherry behind the fake relay's byte pipe:
+    // the same Noise prelude, hello and authenticate a LAN connection runs.
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts: [],
+        security: {},
+        ports: {},
+        port: 0,
+        relay: { origin: relay.origin, targetId },
+      })
+      const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions })
+
+      await connection.connect()
+
+      expect(connection.state).toBe('connected')
+      // The proof is on BOTH ledgers: the relay admitted one rendezvous, and the
+      // desktop served the handshake through the pipe.
+      expect(relay.rendezvous).toBe(1)
+      expect(fakeInfo.fake.methodCount('connection.hello')).toBe(1)
+      expect(fakeInfo.fake.methodCount('connection.authenticate')).toBe(1)
+      // No address was invented for the relay-only record: it still has none.
+      expect(record.hosts).toEqual([])
+      expect(record.port).toBe(0)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳b a relay-only record whose relay is DOWN says so, instead of blaming absent hosts', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    // A closed loopback port: a reliable "the relay is not there" without a peer.
+    const probe = createServer()
+    const closedPort = await new Promise<number>((resolve) => {
+      probe.listen(0, '127.0.0.1', () => resolve((probe.address() as AddressInfo).port))
+    })
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+
+    const record = recordFor(fakeInfo, {
+      hosts: [],
+      security: {},
+      ports: {},
+      port: 0,
+      relay: { origin: `https://127.0.0.1:${closedPort}`, targetId: 'ab'.repeat(32) },
+    })
+    const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions })
+
+    // The verdict must name the RELAY: "all candidate hosts unreachable" about a
+    // record with zero hosts would send an operator looking for an address error
+    // that cannot exist (#438).
+    await expect(connection.connect()).rejects.toThrow(/no direct address and the relay/)
+    await expect(connection.connect()).rejects.toThrow(/refused the connection|unreachable/)
+    expect(fakeInfo.fake.socketCount).toBe(0)
+  }, 20_000)
+
+  it('⑳c a record with a live host AND a live relay dials the host: the relay is the fallback', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        relay: { origin: relay.origin, targetId },
+      })
+      const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions })
+
+      await connection.connect()
+
+      expect(connection.state).toBe('connected')
+      // DIRECT FIRST: the relay ledger stays empty although it would have answered.
+      expect(relay.rendezvous).toBe(0)
+      expect(fakeInfo.fake.methodCount('connection.hello')).toBe(1)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
 })

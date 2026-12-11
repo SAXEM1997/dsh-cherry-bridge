@@ -57,25 +57,36 @@ must never come back **longer** (`CherryPage.pageOverflow`).
 
 **Paged summaries (#105).** The hello `agentMessageSummariesVersion` bit is
 stored beside `limits` per hello (absent when unadvertised — no reconnect
-inherits it); ONE helper (`messageListRequest`) serves both message walks and
-sends `partsMode: 'paged'` only at exactly `1`. Parts keep their clamp; the
-message page widens to the negotiated `pageItems`; `RESOURCE_EXHAUSTED` with
+inherits it); ONE helper (`messageListRequest`) serves both walks and sends
+`partsMode: 'paged'` only at exactly `1`. Parts keep their clamp, the message
+page widens to the negotiated `pageItems`, and `RESOURCE_EXHAUSTED` with
 `details.retryable: false` says retrying cannot help.
 
 **Advertised endpoints (#143).** The hello `connectionEndpointsVersion` bit
-(strictly `1`; absent through 2.1.3 — 2.1.4 already answers both the bit and
-the method) unlocks ONE best-effort
+(strictly `1`; absent through 2.1.3) unlocks ONE best-effort
 `connection.endpoints` (`{domain:'agent'}` → `{desktopIdentity, endpoints,
-relay?}`) per handshake, awaited INSIDE it after authenticate and bounded by
-`ENDPOINTS_LEARN_TIMEOUT_MS` (2 s). The bound is narrow on purpose: this wait
-alone stays below `DEVICE_SETTLE_WAIT_MS` (5 s), so a peer that hangs on this
-one call cannot by itself outlive a tool's `connecting` window.
-EVERY failure is silent: `#learnEndpoints` wraps everything after the capability
-gate in one `catch`, and cannot reject. The answer is discarded WHOLE when it
-does not name the pinned `desktopIdentity`, and each entry is filtered by the
-peer's own `advertisedEndpointSchema` (rejects loopback, normalizes the host);
-`relay` is not consumed yet (#438). Learned hosts join the archive as candidates
-— see [Device archive](#device-archive-schemeport-per-host).
+relay?}`) per handshake, awaited INSIDE it after authenticate, bounded by
+`ENDPOINTS_LEARN_TIMEOUT_MS` (2 s) so one hung call cannot outlive a tool's
+`connecting` window. EVERY failure is silent: `#learnEndpoints`
+wraps everything after the capability gate in one `catch` and cannot reject.
+An answer that does not name the pinned `desktopIdentity` is discarded WHOLE;
+`advertisedSnapshot` then filters endpoints by `advertisedEndpointSchema`
+(loopback rejected, host normalized) and the relay by `relayEndpointSchema`,
+one junk entry never discarding the other half. Learned hosts join the archive
+as candidates — see [Device archive](#device-archive-schemeport-per-host).
+
+**Relay dialing (#438).** `@cherrystudio/relay-client@0.1.0` (pinned; deps
+`relay-protocol` + `@libp2p/utils`) reaches a desktop with no public address.
+`connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
+relay-ONLY (`endpoints: []`). Dial order: every direct candidate, THEN the relay
+once (a relay-only record walks straight to it). The archive keeps it in
+`DeviceRecord.relay` (OPTIONAL, versionless like `forgottenHosts`), taught by
+each handshake via `learnRelay`; `relay: null` never clears it, and a re-pair
+under the same id is refused by the pin guard. A refused UPGRADE (401/403, read
+off the socket's last error: we never send a grant) is `relay-grant-required` —
+the official entry wants a Cherry Cloud grant we cannot mint, so the verdict
+names self-hosting instead of retrying; everything else is `relay-unreachable`.
+The `origin` rules are the PIN's (`relayOriginSchema`).
 
 **Pacing: two tiers against the desktop's allowances.**
 
@@ -124,17 +135,15 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
 - `prepare` → 1 MiB `{kind:'upload'}` records (window 2), each acked by
   `uploads.ack`; `complete` carries sha256; `get` polls to ready; a later
   failure cancels.
-- `present` is best-effort: `accepted:false` still sends the uploadIds, no
-  `selectionId`. `rejected` frees staging records; `interrupted` keeps them and
-  the echo. Blank text needs attachments. Limits: 8 files, 1 GiB
-  each, 2 GiB.
+- `present` is best-effort (`accepted:false` still sends the uploadIds, no
+  `selectionId`); `rejected` frees staging records and `interrupted` keeps them.
+  Blank text needs attachments. Limits: 8 files, 1 GiB each, 2 GiB.
 - Upload failures are `upload-failed`; `reason` is a code the PEER stated, or
   `LINK_LOST` when a link loss could not resume; a LOCAL failure (an I/O errno)
-  carries none (#312, #334, #339). A LINK loss is not a verdict:
-  `uploads.get` → `resume` from `committedOffset` once, then `ready` is certified
-  by hashing locally (#327). The retry waits `DEFAULT_UPLOAD_RESUME_WAIT_MS`
-  (30 s); a link loss that does NOT resume best-effort cancels the staged record
-  and reports `reason: LINK_LOST`.
+  carries none (#312, #334, #339). A LINK loss is not a verdict: `uploads.get`
+  → `resume` from `committedOffset` once, then `ready` is certified by hashing
+  locally (#327); the retry waits `DEFAULT_UPLOAD_RESUME_WAIT_MS` (30 s), and an
+  unresumed loss cancels the staged record and reports `LINK_LOST`.
   Pre-observe every in-flight chunk promise: a teardown rejects them all at
   once, and an unobserved one is process-fatal.
 
@@ -142,8 +151,8 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
 
 - The pool builds a `DeviceConnection` on **first touch** and dials it at once
   (`connectionFor`), so a tool called in the same tick — or during a reconnect —
-  observes `connecting`: **an attempt in flight, not a verdict**. It used to be
-  answered `device-unavailable` about a connection that came up a moment later.
+  observes `connecting`: **an attempt in flight, not a verdict** (answering
+  `device-unavailable` about it was the old bug).
 - `#resolve` (the eleven device tools; `cherry_devices` and `cherry_unpair` take
   their own paths) and `cherry_devices`' rows wait for that
   attempt, bounded by `DEVICE_SETTLE_WAIT_MS` = 5 s: the wait ends on the first
@@ -195,9 +204,9 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
 ### Read cache: the parts-list RESULT, fenced by the peer's own revision
 
 `cherry_read` and the terminal/timeout/idle aggregates share ONE projection
-(`#projectMessage`), which runs in two steps: obtain the parts RECORDS (one
-`agent.parts.list` walk), then project them (one `agent.content.read` walk per
-externalized `{ref}`, digest-verified). The cache sits BETWEEN the steps —
+(`#projectMessage`), in two steps: obtain the parts RECORDS (one
+`agent.parts.list` walk), then project them (one digest-verified
+`agent.content.read` walk per externalized `{ref}`). The cache sits BETWEEN the steps —
 lookup before the list, store after it — and holds the LIST, never the
 projection. An unchanged message costs no repeat `agent.parts.list`
 RPC on send → wait → read rounds, while every read still re-fetches and
@@ -278,31 +287,23 @@ this beside the cache).
   tolerance, so tolerating empties cannot blunt the no-progress guard.
 - A truncated walk is **always surfaced** (`truncationReason` + stop-point
   token), never a silent short result or a partial passed off as complete.
-- **An overshooting page is absorbed, not refused.** `limit` is a MAXIMUM on a
-  list method, so a page carrying more items than were asked for is a peer fault
-  — but nothing is lost yet, and throwing would make the list unreadable. The
-  walk takes what its ceiling allows, stops with the caller's attribution, and
-  **re-uses the position it SENT** for that page:
-  the page's own `nextCursor` sits past items the walk never collected, so a
-  resume from it would skip them, and a terminal overshooting page would
-  otherwise be reported complete while dropping its tail. `CherryPage.pageOverflow`
-  records the case and `messageResumeToken` then prefers the exact `after:`
-  anchor.
-- A **resume** (an `after:` anchor scan) obeys every guard above unchanged —
-  its own tests pin the stuck-cursor and cycle checks. Its two failures are its
-  own: an anchor that is not on any page up to
-  the peer's last one, and a scan longer than `MAX_ANCHOR_SCAN_PAGES`. Both throw. A scan asks for a **full page**
-  whatever the caller's `limit`: its items are discarded either way, and
-  `limit: 1` would spend the page budget on a history a full page reaches in
-  dozens.
+- **An overshooting page is absorbed, not refused.** `limit` is a MAXIMUM, so a
+  page carrying more is a peer fault -- but throwing would make the list
+  unreadable. The walk takes what its ceiling allows and **re-uses the position
+  it SENT**: the page's own `nextCursor` sits past items it never collected, so
+  a resume from it would skip them. `CherryPage.pageOverflow` records the case
+  and `messageResumeToken` then prefers the exact `after:` anchor.
+- A **resume** (an `after:` anchor scan) obeys every guard above; its own two
+  failures are an anchor on no page up to the peer's last one, and a scan past
+  `MAX_ANCHOR_SCAN_PAGES` — both throw. A scan asks for a FULL page whatever the
+  caller's `limit`: its items are discarded either way.
 
 ### Wait answers: one absolute deadline
 
-The aggregate behind `cherry_send(wait: true)` / `cherry_wait` (the terminal,
-timeout and idle faces) runs AFTER the caller's wait window, so the window
-cannot bound it. It once had no time bound: since #12 a read whose link dies
-waits up to `transportRetryWaitMs` (5 s), so a flapping link's ~30 requests each
-absorbed it — a 1 s window answering ~150 s later (#3, #21).
+The aggregate behind `cherry_send(wait: true)` / `cherry_wait` runs AFTER the
+caller's wait window, so the window cannot bound it — and it once had no bound
+at all: since #12 a read whose link dies waits up to `transportRetryWaitMs`
+(5 s), so a flapping link's ~30 requests each absorbed it (#3, #21).
 
 - **One instant, derived once.** `AssemblyDeadline` = `startedAt + window +
   clamp(window, WAIT_ANSWER_TAIL_FLOOR_MS, WAIT_ANSWER_TAIL_MS)` — one more
@@ -945,9 +946,8 @@ refuse; (3) `Origin` present and not same-origin with `Host` → refuse;
 ## Upstream references
 
 - **`.scratch-csa`** (gitignored) — the official Cherry Studio **app**
-  (`CherryHQ/cherry-studio-app`), the **same role we play** (protocol *client*).
-  Its remote layer is `src/backend/services/desktopConnections/`: "what the
-  official client does" comes from there (v0.7.0 pairs QR v4 and dials relay).
+  (`CherryHQ/cherry-studio-app`), the **same role we play** (protocol client);
+  see `src/backend/services/desktopConnections/` (v0.7.0 pairs QR v4, dials relay).
 - **`_research/cherry-studio`** — the **desktop** source, the protocol **server**
   of record: a shallow `blob:none` clone, tags `v2.1.6` (`90b234e`) through
   `v2.2.8`. Diff TREES between tags; attribute a change with the GitHub API, not
@@ -958,7 +958,7 @@ refuse; (3) `Origin` present and not same-origin with `Host` → refuse;
   protocol schema source of truth for what we send and decode. A second
   first-party repo, `_research/cherry-studio-relay-server`, owns the Relay
   rendezvous/framing contract (`@cherrystudio/relay-client`,
-  `@cherrystudio/relay-protocol`); relay dialing is #438.
+  `@cherrystudio/relay-protocol`); relay dialing is #438 (implemented, `@cherrystudio/relay-client@0.1.0` pinned).
 
 **Verified desktop range: 2.1.4 → 2.2.8.** mDNS, protocol versions (`[1]`) and
 Noise saw **zero changes**; 2.2.1 first REGISTERS the five `agent.tasks.*`
@@ -978,12 +978,10 @@ Notable faces:
 | 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — custom host/port/security `endpoints`; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the bit (#105); a byte-budget page may be SHORTER, which our walk follows |
 | 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
 | 2.2.5: 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` bit and `MODEL_UNAVAILABLE` | Gate the model on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key; a disconnect also drops the session's attachment selections |
-| 2.2.7: Cherry Relay — the desktop DIALS OUT to `wss://<origin>/v1/relay` (a host-derived `listen` key), so a client reaches it with no public port; relay-only invitations are **QR v4** (`v:4` + `endpoints` + optional `relay`), and `connection.endpoints` gains `relay` | v4 is the only relay-only pairing entry: a v2|v3 parser refuses it (#437 accepts it; no endpoints ⇒ `relay-only`); **dialing** is #438. `relay` is on every status, so its presence is not proof the listener is ready |
+| 2.2.7: Cherry Relay — the desktop dials OUT to `wss://<origin>/v1/relay`, so a client reaches it with no public port; relay-only invitations are **QR v4**, and `connection.endpoints` gains `relay` | `relay` is on every status, so its presence is not proof the listener is ready (see [Relay dialing](#relay-dialing-438)) |
 | `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
 
-**Traps in the official app.**
-
-- Its scope layer honours `details.retryable: false` but has no adaptive page
-  size, so a byte-budget `RESOURCE_EXHAUSTED` never converges; ours is the byte-safe
-  page **clamp**.
+**Trap in the official app.** Its scope layer honours `details.retryable:
+false` but has no adaptive page size, so a byte-budget `RESOURCE_EXHAUSTED`
+never converges; ours is the byte-safe **clamp**.
 
