@@ -8,19 +8,40 @@ surface change.
 ## Compatibility
 
 Every release section states the Cherry Studio **desktop** range it was verified
-against; the range for the current tree is **2.1.4 – 2.2.5** (the `v3` pairing QR
-needs 2.1.8+, the `v2` QR works from 2.1.4). 2.2.2 and 2.2.5 are covered by the
-0.4.0 and 0.4.4 smokes in `docs/e2e-checklist.md`, not by a full walk; 0.5.0 adds
-a protocol-level run against 2.2.5 there (model listing, a create with an
-explicit model, and the refusal of a model the desktop does not offer). This tree
-pins `@cherrystudio/remote-protocol` **0.10.0** with the transport at **0.2.5**:
-desktop 2.2.5 ships 0.10.0 / 0.2.8, 2.2.2 ships 0.8.0 / 0.2.6, 2.1.8–2.1.10 ship
-0.7.0 / 0.2.5; 0.8.0 only ADDS `agent.tasks.*` over 0.7.0, 0.10.0 only ADDS
-`agent.models.list`, the optional `model` on `agent.sessions.create` and one hello
-bit, and transport 0.2.6 / 0.2.8 change no JS, so the wire this plugin uses is
-identical across the range. Sections written before this
-convention do not carry the line; both READMEs state the same range for readers
-who never open this file.
+against; the range for the current tree is **2.1.4 – 2.2.8** (the `v3` pairing QR
+needs 2.1.8+, the `v2` QR works from 2.1.4, and the `v4` relay QR arrives with
+2.2.7). 2.2.2 and 2.2.5 are covered by the 0.4.0 and 0.4.4 smokes in
+`docs/e2e-checklist.md`, not by a full walk; 0.5.0 adds a protocol-level run
+against 2.2.5 there (model listing, a create with an explicit model, and the
+refusal of a model the desktop does not offer), and a 2.2.7-or-newer desktop was probed
+on 2026-12-11 (hello plus `connection.endpoints`; `relay: null` on a LAN-only
+desktop is itself the proof it is at least 2.2.7). This tree pins `@cherrystudio/remote-protocol` **0.13.0** with the
+transport at **0.3.0**: desktop 2.2.7–2.2.8 ship 0.13.0 / 0.3.0, 2.2.5 ships
+0.10.0 / 0.2.8, 2.2.2 ships 0.8.0 / 0.2.6, 2.1.8–2.1.10 ship 0.7.0 / 0.2.5. The
+wire version stays `[1]` across the range and every later package release only
+ADDS surfaces — 0.8.0 `agent.tasks.*`, 0.10.0 `agent.models.list` with the
+optional `model` on `agent.sessions.create`, 0.13.0 the `v4` QR arm and the
+optional `relay` on `connection.endpoints` — so a 0.10.0 client still speaks to a
+2.2.8 desktop. Sections written before this convention do not carry the line;
+both READMEs state the same range for readers who never open this file.
+
+## v0.6.0 (2026-12-11)
+
+**中文**
+
+本版让插件接受 2.2.7 起桌面端可能使用的中继（Cherry Relay）`v4` 配对码。此前协议包是 `v2|v3` 联合类型，这类配对码在解析阶段即被拒绝，启用中继的桌面完全无法配对；现在它被正常解析，带直连地址时照常配对。只带中继地址的邀请码会得到 `relay-only` 这一明确裁决，并提示在桌面端打开局域网/VPN 后重新生成；设置页据此结束本次配对并显示该提示，不再等到 180 秒超时。中继拨号本身仍未实现，交互表单未参与，工具集合与配置形状未变。
+
+**变更**
+
+- #440 接受 `v4` 配对码并新增 `relay-only` 终态；协议包升级到 `0.13.0` / `0.3.0`（线路版本仍为 `[1]`）；设置页补齐该终态的两种语言文案与用例。
+
+**English**
+
+This release lets the plugin accept the relay (Cherry Relay) `v4` invitation a desktop from 2.2.7 onwards may publish. The pinned protocol package was a `v2|v3` union, so such an invitation was refused at parse time and a relay-enabled desktop could not pair at all; it now parses, and one carrying a direct endpoint pairs as before. An invitation that names only a relay answers the explicit `relay-only` verdict and points the operator at LAN/VPN access on the desktop; the settings page settles the run on that verdict instead of waiting out the 180-second deadline. Relay dialing itself is not implemented, interaction forms are untouched, and the tool set and configuration shape are unchanged.
+
+**变更 / Changes**
+
+- #440 Accepts the `v4` invitation and adds the `relay-only` verdict; protocol packages move to `0.13.0` / `0.3.0` (the wire version stays `[1]`); the settings page gains the verdict's copy in both languages plus its case.
 
 ## v0.5.1 (2026-12-01)
 
