@@ -118,6 +118,30 @@ function v3PayloadFor(fakeInfo: FakeInfo, overrides: Record<string, unknown> = {
   })
 }
 
+/**
+ * The 2.2.7+ invitation (relay agent). v4 keeps v3's `endpoints` and adds an
+ * optional `relay: {origin, targetId}`; the schema refines that at least one
+ * connection path exists (`endpoints.length > 0 || relay`). Relay origins are
+ * canonical HTTPS origins and `targetId` is 64 lowercase hex.
+ */
+function v4PayloadFor(fakeInfo: FakeInfo, overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    v: 4,
+    t: 'cherry-studio-pair',
+    name: 'cherry-host',
+    desktopIdentity: fakeInfo.desktopIdentity,
+    invitationId: 'inv-1',
+    invitationSecret: 'secret-1',
+    protocolVersions: [1],
+    endpoints: [{ host: fakeInfo.host, port: fakeInfo.port, security: 'ws' }],
+    relay: { origin: 'https://relay.example.com', targetId: 'ab'.repeat(32) },
+    ...overrides,
+  })
+}
+
+const RELAY_ONLY_V4 = (fakeInfo: FakeInfo): string =>
+  v4PayloadFor(fakeInfo, { endpoints: [] })
+
 interface PairOptions {
   identity: Uint8Array
   store: DeviceStore
@@ -469,6 +493,98 @@ describe('pairWithPayload over a real loopback channel', () => {
     expect(record).toBeTruthy()
     const warned = consoleWarn.mock.calls.flat().map(String).join('\n')
     expect(warned).toContain('endpoints')
+  }, 15_000)
+
+  it('⑰ pairs with a v4 invitation that carries direct endpoints plus a relay address', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+
+    // 2.2.7 added QR v4 (relay agent): `endpoints` unchanged from v3, plus an
+    // optional `relay`. The connection path this version uses is still the
+    // direct one, so a v4 payload with endpoints must pair exactly like v3 —
+    // the relay half is metadata this version does not consume (issue #437;
+    // dialing it is #438). Deleting the v4 arm of the schema union turns this
+    // into `invalid-payload` at parse time, with no socket dialed.
+    const record = await pair({ identity, store, payload: v4PayloadFor(fakeInfo) })
+
+    expect(record.hosts).toEqual([fakeInfo.host])
+    expect(record.ports?.[fakeInfo.host]).toBe(fakeInfo.port)
+    expect(record).not.toHaveProperty('relay')
+    expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(1)
+    // The v4-only keys are SCHEMA fields of this arm, never "unknown": warning
+    // about `relay` here would tell an operator to delete the field the peer
+    // just added.
+    const warned = consoleWarn.mock.calls.flat().map(String).join('\n')
+    expect(warned).not.toContain('relay')
+    expect(warned).not.toContain('endpoints')
+  }, 15_000)
+
+  it('⑰d validates the payload BEFORE naming the relay limitation', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+
+    // A relay-only v4 whose PIN does not decode is two things at once; the
+    // malformed field is the more actionable verdict, and it must win whatever
+    // connection path the payload carries. Raising `relay-only` before the
+    // field checks would hide a broken invitation behind a transport limit.
+    const error = await pairingError(
+      pair({
+        identity,
+        store,
+        payload: v4PayloadFor(fakeInfo, { endpoints: [], desktopIdentity: 'not-a-peer-id' }),
+      }),
+    )
+
+    expect(error.kind).toBe('invalid-payload')
+    expect(store.list()).toEqual([])
+    expect(fakeInfo.fake.socketCount).toBe(0)
+  }, 15_000)
+
+  it('⑰b refuses a relay-only v4 invitation with its own verdict, never a generic invalid payload', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+
+    // A desktop with Relay enabled and LAN/VPN off publishes
+    // `{v:4, endpoints: [], relay}` (2.2.8). The payload is VALID — the schema
+    // refines exactly this shape — so calling it `invalid-payload` would send
+    // the caller hunting for a malformed QR. `relay-only` names the real
+    // cause, and the store stays empty because nothing was claimed.
+    const error = await pairingError(pair({ identity, store, payload: RELAY_ONLY_V4(fakeInfo) }))
+
+    expect(error.kind).toBe('relay-only')
+    expect(error.message).toContain('Cherry Relay')
+    expect(store.list()).toEqual([])
+    // The refusal is local and pre-socket: the invitation is not spent.
+    expect(fakeInfo.fake.socketCount).toBe(0)
+    expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(0)
+  }, 15_000)
+
+  it('⑰c keeps the schema v4 refusals: a cleartext relay origin is invalid-payload', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+
+    // The relay origin rules are the PIN's (`relayOriginSchema`: canonical
+    // HTTPS, no credentials/path/query/fragment). We do not re-implement them,
+    // so the verdict must stay `invalid-payload` — a `relay-only` here would
+    // claim the payload was well-formed when it was not.
+    const error = await pairingError(
+      pair({
+        identity,
+        store,
+        payload: v4PayloadFor(fakeInfo, {
+          endpoints: [],
+          relay: { origin: 'http://relay.example.com', targetId: 'ab'.repeat(32) },
+        }),
+      }),
+    )
+
+    expect(error.kind).toBe('invalid-payload')
+    expect(store.list()).toEqual([])
+    expect(fakeInfo.fake.socketCount).toBe(0)
   }, 15_000)
 
   it('⑥ fails as unreachable when the payload version set and the local support set do not intersect', async () => {

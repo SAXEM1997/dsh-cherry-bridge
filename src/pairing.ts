@@ -22,7 +22,12 @@ import { boundedJoin, clipText } from './text.js'
  * owns the persistent link.
  */
 
-export type PairingErrorKind = 'invalid-payload' | 'rejected' | 'expired' | 'unreachable'
+export type PairingErrorKind =
+  | 'invalid-payload'
+  | 'relay-only'
+  | 'rejected'
+  | 'expired'
+  | 'unreachable'
 
 /** The structured §6 pairing failure currency. */
 export class PairingError extends Error {
@@ -76,12 +81,15 @@ export interface PairWithPayloadOptions {
 
 // ---------------------------------------------------------------------------
 // Payload validation (spec §3.3 step 1, ruling 1; widened to the v3 custom-
-// address QR by issue #124 — upstream `bc570d2b9`, desktop 2.1.8).
+// address QR by issue #124 — upstream `bc570d2b9`, desktop 2.1.8 — and to the
+// v4 relay QR by issue #437, desktop 2.2.7).
 //
 // The FIELD CHECKS are the pinned protocol package's own `pairingQrSchema`: a
-// v2|v3 discriminated union whose v2 arm is `ips` (IP LITERALS only — the
+// v2|v3|v4 discriminated union whose v2 arm is `ips` (IP LITERALS only — the
 // package's fixture calls a hostname there "DNS masquerading as IP") + `port`,
-// and whose v3 arm is complete `endpoints` (`host`, `port`, `security`).
+// whose v3 arm is complete `endpoints` (`host`, `port`, `security`), and whose
+// v4 arm is v3's endpoints PLUS an optional `relay` (`{origin, targetId}`),
+// refined so at least one connection path exists.
 // Hand-rolling the checks is what made a 2.1.8 invitation refuse
 // `invalid-payload` for the whole life of the 0.5.0 pin; consuming the schema
 // means the next widening ships with the pin, not with a parser edit. Four
@@ -159,6 +167,11 @@ const V3_KEYS = new Set([
   'desktopIdentity',
   'protocolVersions',
 ])
+// v4 (desktop 2.2.7+, issue #437) keeps v3's `endpoints` and adds `relay`.
+// `relay` is a SCHEMA field of this arm, so it must not be warned about as
+// unknown — an operator reading `ignored unknown field(s): relay` would delete
+// exactly the field the peer just started publishing.
+const V4_KEYS = new Set([...V3_KEYS, 'relay'])
 
 /** One dial candidate; a v3 endpoint carries its OWN port and scheme. */
 interface PairCandidate {
@@ -183,6 +196,27 @@ interface PairingPayload {
 class PayloadError extends PairingError {
   constructor(message: string) {
     super('invalid-payload', `invalid pairing payload: ${message}`)
+  }
+}
+
+/**
+ * A VALID v4 invitation whose only connection path is Cherry Relay.
+ *
+ * This is NOT `invalid-payload`: the payload is well-formed (the schema's own
+ * refine accepts exactly this shape — `endpoints: []` plus a `relay`). It is
+ * this build that cannot use it, so the verdict names the limitation and the
+ * remedy instead of sending the caller looking for a malformed QR. Raised
+ * before any socket, so the invitation is never spent (issue #437; dialing the
+ * relay is #438).
+ */
+class RelayOnlyError extends PairingError {
+  constructor() {
+    super(
+      'relay-only',
+      'invalid pairing payload: this invitation is reachable only through Cherry Relay ' +
+        '(no direct endpoints). This version cannot dial a relay — enable LAN/VPN access ' +
+        'on the desktop, or pair from a build that supports Cherry Relay.',
+    )
   }
 }
 
@@ -273,7 +307,8 @@ function parsePayload(payload: string): PairingPayload {
   // Unknown-key warning, judged against the MATCHED arm's keys (see the
   // V2_KEYS/V3_KEYS docblock): after the parse, so a payload that fails the
   // schema is never warned-and-then-rejected — its verdict is the rejection.
-  const ignored = Object.keys(raw).filter((key) => !(qr.v === 2 ? V2_KEYS : V3_KEYS).has(key))
+  const armKeys = qr.v === 2 ? V2_KEYS : qr.v === 3 ? V3_KEYS : V4_KEYS
+  const ignored = Object.keys(raw).filter((key) => !armKeys.has(key))
   if (ignored.length > 0) {
     console.warn(
       `[cherry-remote] pairing payload ignored unknown field(s): ${boundedJoin(ignored, {
@@ -291,6 +326,7 @@ function parsePayload(payload: string): PairingPayload {
           port: endpoint.port,
           security: endpoint.security,
         }))
+
 
   // ADDRESS rules the schema cannot express (issue #135 review). The pinned
   // schema already constrains a v3 endpoint port, but that is the PIN's
@@ -335,6 +371,14 @@ function parsePayload(payload: string): PairingPayload {
   } catch {
     invalid('payload field "desktopIdentity" is not a peer id')
   }
+
+  // A v4 invitation may carry NO direct endpoint and only a relay address
+  // (2.2.8 with Relay on and LAN/VPN off). The payload is VALID; this build
+  // has nothing to dial, so the verdict names the real cause and is raised
+  // only AFTER every field check — a malformed payload stays
+  // `invalid-payload` whichever connection path it carries, and no socket is
+  // opened either way (issue #437).
+  if (qr.v === 4 && qr.endpoints.length === 0) throw new RelayOnlyError()
 
   return {
     candidates,

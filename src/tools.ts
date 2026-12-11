@@ -7903,7 +7903,8 @@ export class CherryToolEngine {
         'page displays. The 6-digit `verificationCode` the desktop displays is returned so ' +
         'the user can confirm it matches. Every outcome is a RESULT, never an error: `status` is ' +
         '"approved" (with the new device id), or the terminal "rejected"/"expired" verdict, or ' +
-        'this plugin\'s own "invalid-payload"/"unreachable", or "archive-quarantined" when the ' +
+        'this plugin\'s own "invalid-payload"/"relay-only"/"unreachable", or ' +
+        '"archive-quarantined" when the ' +
         'device archive is unreadable and must be moved aside by hand. Pairing can take up to a ' +
         'minute — it waits for the user to approve on the desktop.',
       parameters: {

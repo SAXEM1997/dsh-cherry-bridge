@@ -4741,6 +4741,7 @@ const V3_KEYS = /* @__PURE__ */ new Set([
 	"desktopIdentity",
 	"protocolVersions"
 ]);
+const V4_KEYS = /* @__PURE__ */ new Set([...V3_KEYS, "relay"]);
 /**
 * A payload-validation failure. It IS a {@link PairingError} so callers see one
 * error currency, and it is raised before any socket is opened.
@@ -4748,6 +4749,21 @@ const V3_KEYS = /* @__PURE__ */ new Set([
 var PayloadError = class extends PairingError {
 	constructor(message) {
 		super("invalid-payload", `invalid pairing payload: ${message}`);
+	}
+};
+/**
+* A VALID v4 invitation whose only connection path is Cherry Relay.
+*
+* This is NOT `invalid-payload`: the payload is well-formed (the schema's own
+* refine accepts exactly this shape — `endpoints: []` plus a `relay`). It is
+* this build that cannot use it, so the verdict names the limitation and the
+* remedy instead of sending the caller looking for a malformed QR. Raised
+* before any socket, so the invitation is never spent (issue #437; dialing the
+* relay is #438).
+*/
+var RelayOnlyError = class extends PairingError {
+	constructor() {
+		super("relay-only", "invalid pairing payload: this invitation is reachable only through Cherry Relay (no direct endpoints). This version cannot dial a relay — enable LAN/VPN access on the desktop, or pair from a build that supports Cherry Relay.");
 	}
 };
 function invalid(message) {
@@ -4808,7 +4824,8 @@ function parsePayload(payload) {
 	const result = pairingQrSchema.safeParse(input);
 	if (!result.success) invalid(`payload rejected by the pairing QR schema (v2 or v3): ${schemaIssuePaths(result.error)}`);
 	const qr = result.data;
-	const ignored = Object.keys(raw).filter((key) => !(qr.v === 2 ? V2_KEYS : V3_KEYS).has(key));
+	const armKeys = qr.v === 2 ? V2_KEYS : qr.v === 3 ? V3_KEYS : V4_KEYS;
+	const ignored = Object.keys(raw).filter((key) => !armKeys.has(key));
 	if (ignored.length > 0) console.warn(`[cherry-remote] pairing payload ignored unknown field(s): ${boundedJoin(ignored, {
 		max: UNKNOWN_FIELDS_MAX,
 		itemMax: UNKNOWN_FIELD_MAX
@@ -4838,6 +4855,7 @@ function parsePayload(payload) {
 	} catch {
 		invalid("payload field \"desktopIdentity\" is not a peer id");
 	}
+	if (qr.v === 4 && qr.endpoints.length === 0) throw new RelayOnlyError();
 	return {
 		candidates,
 		invitationId: qr.invitationId,
@@ -11634,7 +11652,7 @@ var CherryToolEngine = class {
 	#pairTool() {
 		return defineCherryTool({
 			name: "cherry_pair",
-			description: "Pair this harness with a Cherry Studio desktop from its pairing information. The desktop shows only a QR CODE: scan it (WeChat, a browser) and paste the pairing information that page displays. The 6-digit `verificationCode` the desktop displays is returned so the user can confirm it matches. Every outcome is a RESULT, never an error: `status` is \"approved\" (with the new device id), or the terminal \"rejected\"/\"expired\" verdict, or this plugin's own \"invalid-payload\"/\"unreachable\", or \"archive-quarantined\" when the device archive is unreadable and must be moved aside by hand. Pairing can take up to a minute — it waits for the user to approve on the desktop.",
+			description: "Pair this harness with a Cherry Studio desktop from its pairing information. The desktop shows only a QR CODE: scan it (WeChat, a browser) and paste the pairing information that page displays. The 6-digit `verificationCode` the desktop displays is returned so the user can confirm it matches. Every outcome is a RESULT, never an error: `status` is \"approved\" (with the new device id), or the terminal \"rejected\"/\"expired\" verdict, or this plugin's own \"invalid-payload\"/\"relay-only\"/\"unreachable\", or \"archive-quarantined\" when the device archive is unreadable and must be moved aside by hand. Pairing can take up to a minute — it waits for the user to approve on the desktop.",
 			parameters: {
 				type: "object",
 				properties: {
@@ -14744,10 +14762,16 @@ function projectState(device, connect) {
 		return "offline";
 	}
 }
-/** Maps a pairing failure to the HTTP verdict; invalid payload ≠ peer failure. */
+/**
+* Maps a pairing failure to the HTTP verdict; a local refusal is not a peer
+* failure. `relay-only` rides with `invalid-payload` on 400: both are this
+* side's verdict about the PAYLOAD (one says it is malformed, the other that
+* it is valid but names a transport this build lacks), and neither is the
+* peer answering 5xx.
+*/
 function pairingVerdict(error) {
 	if (error instanceof PairingError) {
-		if (error.kind === "invalid-payload") return {
+		if (error.kind === "invalid-payload" || error.kind === "relay-only") return {
 			status: 400,
 			error: error.kind,
 			message: error.message
