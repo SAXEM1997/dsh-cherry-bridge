@@ -4763,7 +4763,7 @@ var PayloadError = class extends PairingError {
 */
 var RelayOnlyError = class extends PairingError {
 	constructor() {
-		super("relay-only", "invalid pairing payload: this invitation is reachable only through Cherry Relay (no direct endpoints). This version cannot dial a relay — enable LAN/VPN access on the desktop, or pair from a build that supports Cherry Relay.");
+		super("relay-only", "this pairing invitation is reachable only through Cherry Relay (no direct endpoint). This version cannot dial a relay — enable LAN/VPN access on the desktop, or pair from a build that supports Cherry Relay.");
 	}
 };
 function invalid(message) {
@@ -4803,7 +4803,7 @@ function normalizeHost$1(raw) {
 }
 /**
 * Parses and validates the pairing payload against the published
-* `pairingQrSchema` (v2 or v3). Unknown fields are ignored (with a warning);
+* `pairingQrSchema` (v2, v3 or v4). Unknown fields are ignored (with a warning);
 * every field judgement is the schema's, capped by the local size rule.
 */
 function parsePayload(payload) {
@@ -4822,7 +4822,7 @@ function parsePayload(payload) {
 		ips: ips.map((entry) => typeof entry === "string" ? normalizeHost$1(entry) : entry)
 	} : raw;
 	const result = pairingQrSchema.safeParse(input);
-	if (!result.success) invalid(`payload rejected by the pairing QR schema (v2 or v3): ${schemaIssuePaths(result.error)}`);
+	if (!result.success) invalid(`payload rejected by the pairing QR schema (v2, v3 or v4): ${schemaIssuePaths(result.error)}`);
 	const qr = result.data;
 	const armKeys = qr.v === 2 ? V2_KEYS : qr.v === 3 ? V3_KEYS : V4_KEYS;
 	const ignored = Object.keys(raw).filter((key) => !armKeys.has(key));

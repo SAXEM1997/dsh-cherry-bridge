@@ -520,6 +520,26 @@ describe('pairWithPayload over a real loopback channel', () => {
     expect(warned).not.toContain('endpoints')
   }, 15_000)
 
+  it('⑰e still warns about an unknown v4 key: the arm set is keyed per version', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+
+    // ⑰ asserts `relay`/`endpoints` are NOT warned on a v4. That alone would
+    // also pass if the v4 arm warned about nothing at all, so one key the
+    // schema does not know must still produce the warning — that is what keeps
+    // `V4_KEYS` an actual per-version set instead of a silent `V2_KEYS` copy.
+    const payload = JSON.stringify({
+      ...(JSON.parse(v4PayloadFor(fakeInfo)) as Record<string, unknown>),
+      relayMode: 'copy',
+    })
+    const record = await pair({ identity, store, payload })
+
+    expect(record.hosts).toEqual([fakeInfo.host])
+    const warned = consoleWarn.mock.calls.flat().map(String).join('\n')
+    expect(warned).toContain('relayMode')
+  }, 15_000)
+
   it('⑰d validates the payload BEFORE naming the relay limitation', async () => {
     const identity = await createDeviceIdentity()
     const fakeInfo = await makeApprovingFake()
@@ -556,6 +576,11 @@ describe('pairWithPayload over a real loopback channel', () => {
 
     expect(error.kind).toBe('relay-only')
     expect(error.message).toContain('Cherry Relay')
+    // The REMEDY, not just the feature name: a message that names the cause but
+    // not the way out leaves the operator with nothing to act on — and the
+    // prefix must never claim `invalid-payload`, which the kind contradicts.
+    expect(error.message).toContain('LAN/VPN')
+    expect(error.message).not.toContain('invalid pairing payload')
     expect(store.list()).toEqual([])
     // The refusal is local and pre-socket: the invitation is not spent.
     expect(fakeInfo.fake.socketCount).toBe(0)
@@ -571,20 +596,22 @@ describe('pairWithPayload over a real loopback channel', () => {
     // HTTPS, no credentials/path/query/fragment). We do not re-implement them,
     // so the verdict must stay `invalid-payload` — a `relay-only` here would
     // claim the payload was well-formed when it was not.
-    const error = await pairingError(
-      pair({
-        identity,
-        store,
-        payload: v4PayloadFor(fakeInfo, {
-          endpoints: [],
-          relay: { origin: 'http://relay.example.com', targetId: 'ab'.repeat(32) },
-        }),
-      }),
-    )
+    // Three shapes the pin refuses on its own: a cleartext origin, an origin
+    // carrying credentials, and a relay without a targetId. All three must stay
+    // `invalid-payload` — the arm is well-typed but the payload is not usable.
+    for (const relay of [
+      { origin: 'http://relay.example.com', targetId: 'ab'.repeat(32) },
+      { origin: 'https://user:pass@relay.example.com', targetId: 'ab'.repeat(32) },
+      { origin: 'https://relay.example.com' },
+    ]) {
+      const error = await pairingError(
+        pair({ identity, store, payload: v4PayloadFor(fakeInfo, { endpoints: [], relay }) }),
+      )
 
-    expect(error.kind).toBe('invalid-payload')
-    expect(store.list()).toEqual([])
-    expect(fakeInfo.fake.socketCount).toBe(0)
+      expect(error.kind).toBe('invalid-payload')
+      expect(store.list()).toEqual([])
+      expect(fakeInfo.fake.socketCount).toBe(0)
+    }
   }, 15_000)
 
   it('⑥ fails as unreachable when the payload version set and the local support set do not intersect', async () => {

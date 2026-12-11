@@ -21,10 +21,11 @@ Pinned at **exact versions**, no `^`, with contract assertions on the pins:
 | `ws` | `8.22.0` |
 | `zod` | `4.3.4` |
 
-Desktop versions ship: 2.2.8 → 0.13.0 / 0.3.0; 2.2.7 → 0.12.0 / 0.2.9; 2.2.5 →
-0.10.0 / 0.2.8; 2.2.2 → 0.8.0 / 0.2.6; 2.1.8–2.1.10 → 0.7.0 / 0.2.5. The wire
-is identical across all of them (range table below); the 0.13.0 bump (#437) is
-for QR v4 — a 0.10.0 client still speaks to 2.2.8.
+Desktop versions ship: 2.2.7–2.2.8 → 0.13.0 / 0.3.0; 2.2.5 → 0.10.0 / 0.2.8;
+2.2.2 → 0.8.0 / 0.2.6; 2.1.8–2.1.10 → 0.7.0 / 0.2.5. The wire VERSION (`[1]`)
+is identical across all of them, and later releases only ADD surfaces (table
+below); the 0.13.0 bump (#437) is for QR v4 — a 0.10.0 client still speaks
+to 2.2.8.
 
 **Wire budget (from `remoteLimits` in the protocol package):**
 
@@ -977,12 +978,12 @@ Notable faces:
 | 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — custom host/port/security `endpoints`; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the bit (#105); a byte-budget page may be SHORTER, which our walk follows |
 | 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
 | 2.2.5: 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` bit and `MODEL_UNAVAILABLE` | Gate the model on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key; a disconnect also drops the session's attachment selections |
-| 2.2.7: Cherry Relay — the desktop DIALS OUT to `wss://<origin>/v1/relay` (a host-derived `listen` key), so a client reaches it with no public port; relay-only invitations are **QR v4** (`v:4` + `endpoints` + optional `relay`), and `connection.endpoints` gains `relay` | v4 is the only relay-only pairing entry: a v2|v3 parser refuses it (#437 accepts it; no endpoints ⇒ `relay-only`); **dialing** is #438. `relay` appears on every status, so its presence is not proof the listener is ready |
+| 2.2.7: Cherry Relay — the desktop DIALS OUT to `wss://<origin>/v1/relay` (a host-derived `listen` key), so a client reaches it with no public port; relay-only invitations are **QR v4** (`v:4` + `endpoints` + optional `relay`), and `connection.endpoints` gains `relay` | v4 is the only relay-only pairing entry: a v2|v3 parser refuses it (#437 accepts it; no endpoints ⇒ `relay-only`); **dialing** is #438. `relay` is on every status, so its presence is not proof the listener is ready |
 | `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
 
 **Traps in the official app.**
 
 - Its scope layer honours `details.retryable: false` but has no adaptive page
-  size, so a byte-budget `RESOURCE_EXHAUSTED` never converges; our answer is the
-  byte-safe page **clamp**.
+  size, so a byte-budget `RESOURCE_EXHAUSTED` never converges; ours is the byte-safe
+  page **clamp**.
 

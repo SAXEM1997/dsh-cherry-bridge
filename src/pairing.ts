@@ -213,9 +213,9 @@ class RelayOnlyError extends PairingError {
   constructor() {
     super(
       'relay-only',
-      'invalid pairing payload: this invitation is reachable only through Cherry Relay ' +
-        '(no direct endpoints). This version cannot dial a relay — enable LAN/VPN access ' +
-        'on the desktop, or pair from a build that supports Cherry Relay.',
+      'this pairing invitation is reachable only through Cherry Relay (no direct ' +
+        'endpoint). This version cannot dial a relay — enable LAN/VPN access on the ' +
+        'desktop, or pair from a build that supports Cherry Relay.',
     )
   }
 }
@@ -265,7 +265,7 @@ function normalizeHost(raw: string): string {
 
 /**
  * Parses and validates the pairing payload against the published
- * `pairingQrSchema` (v2 or v3). Unknown fields are ignored (with a warning);
+ * `pairingQrSchema` (v2, v3 or v4). Unknown fields are ignored (with a warning);
  * every field judgement is the schema's, capped by the local size rule.
  */
 function parsePayload(payload: string): PairingPayload {
@@ -300,7 +300,7 @@ function parsePayload(payload: string): PairingPayload {
 
   const result = pairingQrSchema.safeParse(input)
   if (!result.success) {
-    invalid(`payload rejected by the pairing QR schema (v2 or v3): ${schemaIssuePaths(result.error)}`)
+    invalid(`payload rejected by the pairing QR schema (v2, v3 or v4): ${schemaIssuePaths(result.error)}`)
   }
   const qr = result.data
 
@@ -326,7 +326,6 @@ function parsePayload(payload: string): PairingPayload {
           port: endpoint.port,
           security: endpoint.security,
         }))
-
 
   // ADDRESS rules the schema cannot express (issue #135 review). The pinned
   // schema already constrains a v3 endpoint port, but that is the PIN's

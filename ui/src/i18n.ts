@@ -161,6 +161,8 @@ const zh: Dict = {
   'wizard.stage.expired': '配对邀请已过期——请在 Cherry Studio 重新生成配对码后重试',
   'wizard.stage.unreachable': '无法连接 Cherry Studio，请确认桌面端已启动且与本机同网',
   'wizard.stage.invalid-payload': '配对信息无效或已过期，请在 Cherry Studio 重新生成后重试',
+  'wizard.stage.relay-only':
+    '这是一张仅中继（Cherry Relay）的配对码，本版本无法通过中继连接。请在 Cherry Studio 打开局域网/VPN 访问后重新生成配对码',
   'wizard.stage.archive-quarantined':
     '设备档案无法读取（已保留为 .corrupt 副本）。请将该文件移开后重启或重新加载插件，再重试配对',
 
@@ -459,6 +461,8 @@ const en: Dict = {
     'Cannot reach Cherry Studio. Make sure the desktop is running and on the same network as this machine.',
   'wizard.stage.invalid-payload':
     'The pairing payload is invalid or expired. Generate a new one in Cherry Studio and try again.',
+  'wizard.stage.relay-only':
+    'This invitation is reachable only through Cherry Relay, which this version cannot dial. Turn on LAN/VPN access in Cherry Studio and generate a new pairing code.',
   'wizard.stage.archive-quarantined':
     'The device archive cannot be read (it was kept as a .corrupt copy). Move that file aside, restart or reload the plugin, then pair again.',
 

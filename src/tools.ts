@@ -1700,10 +1700,10 @@ export interface CherryPairRequest {
  *
  * The pairing is a CONVERSATION with a human: every terminal state is an ANSWER
  * the caller acts on, never a thrown error. `rejected` and `expired` are the
- * peer's verdicts; `invalid-payload` and `unreachable` are this plugin's own
- * (the payload never named a reachable desktop). All four still carry the
- * verification code when one had already been surfaced — the code is exactly
- * what the user is comparing when they decide.
+ * peer's verdicts; `invalid-payload`, `relay-only` (a v4 invitation with no
+ * direct endpoint, #437) and `unreachable` are this plugin's own. All five still
+ * carry the verification code when one had already been surfaced — the code is
+ * exactly what the user is comparing when they decide.
  */
 export interface CherryPairResult {
   /**
