@@ -746,7 +746,8 @@ A–G 各节要真人 + Electron 端批准，无法被 CI 化；下表只记录�
 Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是一个真的会合服务端，
 `tests/integration/fakeRelaySmoke.test.ts` 证明它 + 生产 `relay-client` 能通，
 `⑰b`/`⑰f` 钉「401 ⇒ grant-required」「连不上 ⇒ unreachable」，`⑰g` 证明二维码只有
-`relay` 也能配对成功，`⑳`（connection）证明存档里的 relay-only 记录能真的连上。
+`relay` 也能配对成功，`⑳`（connection）证明存档里的 relay-only 记录能真的连上，
+`③ag`（assembly）钉 live 帧带 `relayProblem`。
 **真机要验的是「桌面端那一侧」**：
 
 准备：一台 2.2.7+ 桌面（relay 配置项在 `feature.remote_access.relay_*`，自建填
@@ -762,7 +763,7 @@ Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是�
 | 中继进程关掉后配对 | `relay-unreachable`，错误里带中继 origin | 工具错误 |
 | 先用直连配一次（v3 二维码），再在桌面端开 relay | 不需要重新配对：下一次握手学到 `relay`，`GET /devices` 出现「中继」行 | 设置页 / `GET /devices` |
 | 设置页 | relay-only 设备显示「中继 + origin」和「没有直接地址」提示；有直连地址的只显示中继行 | 设置页截图 |
-| 已配对桌面只通告官方 relay（grant 保护），设置页已打开 | 首次 401 后卡片显示「已停止重试」提示，**不刷新页面**；在设置页把该设备**禁用再启用**（新连接）后提示清除，401 后再次出现；直连仍可用 | 设置页截图 |
+| 已配对桌面只通告官方 relay（grant 保护），设置页已打开 | 首次 401 后卡片显示「已停止重试」提示，**不刷新页面**；在设置页把该设备**禁用再启用**（新连接）后提示清除，401 后再次出现 | 设置页截图 |
 
 失败时的第一手判断：`relay-grant-required` = 对端入口要求 Cherry Cloud 许可（我们永远不送 grant），
 换自建入口；`relay-unreachable` = 会合地址连不上（TLS/端口/DNS），不是许可问题。

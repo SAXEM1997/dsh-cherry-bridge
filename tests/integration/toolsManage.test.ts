@@ -2261,15 +2261,13 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
     } finally {
       // The assembly's teardown evicts the pooled connection (and its backoff
       // timer) BEFORE the relay goes away, so a parked reconnect cannot outlive
-      // the test and hit a stopped port.
-      for (const dispose of ctx.effects.splice(0)) {
-        try {
-          await dispose()
-        } catch (error) {
-          console.warn('[cherry-remote] assembly dispose failed', error)
-        }
+      // the test and hit a stopped port. A dispose failure must fail the test,
+      // not be swallowed; the nested finally still stops the relay.
+      try {
+        for (const dispose of ctx.effects.splice(0)) await dispose()
+      } finally {
+        await grantRelay.stop()
       }
-      await grantRelay.stop()
     }
   }, 20_000)
 
