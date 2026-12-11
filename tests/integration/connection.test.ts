@@ -1664,6 +1664,59 @@ describe('DeviceConnection over a real loopback channel', () => {
     expect(connection.state).toBe('connected')
   }, 15_000)
 
+  it('F2-5c close() during a candidate DIAL aborts the attempt: no late handshake, no connected state', async () => {
+    const identity = await createDeviceIdentity()
+    // The peer accepts the socket but holds the Noise handshake, so the close
+    // lands with the dial genuinely in flight and the link NOT yet committed.
+    const fakeInfo = await makeFake({ handshakeDelayMs: 250, hello: { heartbeatMs: 60_000 } })
+    const connection = makeConnection({ identity, record: recordFor(fakeInfo) })
+
+    const pending = connection.connect()
+    await waitForSockets(fakeInfo.fake, 1)
+    // The peer's hold is in place, so the CLIENT's secure channel is the wait
+    // in flight — not its WebSocket upgrade.
+    await waitFor(() => fakeInfo.fake.heldHandshakes === 1, 2_000)
+    await connection.close()
+    await expect(pending).rejects.toThrow(/closed/)
+
+    // The old dial must be aborted, not allowed to complete, commit a link and
+    // run hello/authenticate against a lifecycle that is already down. Wait on
+    // the peer's own ledger: the held socket must CLOSE, and no handshake may
+    // complete after it.
+    await waitFor(() => fakeInfo.fake.socketCloseTimes.length === 1, 2_000)
+    expect(connection.state).toBe('offline')
+    expect(fakeInfo.fake.connectedClients).toBe(0)
+    expect(fakeInfo.fake.connectionCount).toBe(0)
+    expect(fakeInfo.fake.helloCount).toBe(0)
+  }, 15_000)
+
+  it('F2-5d a cancelled dial does not demote its address: the next pass dials it first', async () => {
+    const identity = await createDeviceIdentity()
+    const desktopKey = await createDeviceIdentity()
+    // Both fakes share the desktop pin; 127.0.0.1 holds the handshake, localhost
+    // would answer at once. If the cancelled dial demoted 127.0.0.1, the next
+    // pass would pick localhost first and never touch the held peer.
+    const held = await makeFake({ identity: desktopKey, handshakeDelayMs: 250, hello: { heartbeatMs: 60_000 } })
+    const other = await makeFake({ identity: desktopKey, hello: { heartbeatMs: 60_000 } })
+    const record = recordFor(held, {
+      hosts: ['127.0.0.1', 'localhost'],
+      ports: { '127.0.0.1': held.port, localhost: other.port },
+    })
+    const connection = makeConnection({ identity, record })
+
+    const first = connection.connect()
+    await waitForSockets(held.fake, 1)
+    await waitFor(() => held.fake.heldHandshakes === 1, 2_000)
+    await connection.close()
+    await expect(first).rejects.toThrow(/closed/)
+    await waitFor(() => held.fake.socketCloseTimes.length === 1, 2_000)
+
+    await connection.connect()
+    expect(connection.state).toBe('connected')
+    expect(held.fake.socketCount).toBe(2)
+    expect(other.fake.socketCount).toBe(0)
+  }, 20_000)
+
   // -------------------------------------------------------------------------
   // Issue #12: the link dies UNDER an in-flight request
   // -------------------------------------------------------------------------
@@ -3265,6 +3318,43 @@ describe('the relay path (issue #438)', () => {
       record.ports = { [other.host]: other.port }
       await vi.waitFor(() => expect(connection.state).toBe('identity-mismatch'), { timeout: 5_000 })
       expect(connection.relayGrantRequired).toBe(false)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳l close() during a RELAY dial aborts the attempt: no late relay handshake', async () => {
+    const identity = await createDeviceIdentity()
+    // The desktop behind the relay holds the Noise handshake, so the close
+    // lands with the relay link's secure channel genuinely in flight.
+    const fakeInfo = await makeFake({ handshakeDelayMs: 250, hello: { heartbeatMs: 60_000 } })
+    const targetId = 'ab'.repeat(32)
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts: [],
+        security: {},
+        ports: {},
+        port: 0,
+        relay: { origin: relay.origin, targetId },
+      })
+      const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions })
+
+      const pending = connection.connect()
+      await waitFor(() => relay.rendezvous >= 1, 5_000)
+      await waitFor(() => fakeInfo.fake.heldHandshakes === 1, 2_000)
+      await connection.close()
+      await expect(pending).rejects.toThrow(/closed/)
+
+      await waitFor(() => fakeInfo.fake.socketCloseTimes.length === 1, 2_000)
+      expect(connection.state).toBe('offline')
+      expect(fakeInfo.fake.connectedClients).toBe(0)
+      expect(fakeInfo.fake.connectionCount).toBe(0)
+      expect(fakeInfo.fake.helloCount).toBe(0)
     } finally {
       await relay.stop()
     }

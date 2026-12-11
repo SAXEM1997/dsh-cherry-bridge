@@ -1384,6 +1384,15 @@ export class FakeCherry {
   }
 
   /**
+   * Noise handshakes currently held by `handshakeDelayMs`. Test evidence that
+   * a close lands while the CLIENT's secure channel is genuinely in flight,
+   * not while its WebSocket upgrade is still pending.
+   */
+  get heldHandshakes(): number {
+    return this.#pending.length
+  }
+
+  /**
    * Wall-clock times (performance.now) of peer-observed socket closes —
    * ordering evidence for "the socket was still open when X happened".
    */
