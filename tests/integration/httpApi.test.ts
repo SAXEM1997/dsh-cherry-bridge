@@ -401,6 +401,40 @@ describe('① REST round-trip', () => {
     expect(plain[0]).not.toHaveProperty('relay')
   })
 
+  it('PATCH on a relay-only device refuses a hosts-only edit by NAME, and accepts one with its port', async () => {
+    mount()
+    store.upsert(
+      record({
+        hosts: [],
+        port: 0,
+        security: {},
+        ports: {},
+        relay: { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) },
+      }),
+    )
+
+    // A relay-only record's port is 0 -- "no direct dial port". Adding an
+    // address without a port would derive 0 for it and the STORE would refuse
+    // the write as `invalid-device`, which names nothing the operator can fix.
+    const refused = await call('/devices/dev-1', {
+      method: 'PATCH',
+      body: JSON.stringify({ hosts: ['192.168.1.20'] }),
+    })
+    expect(refused.status).toBe(400)
+    expect((refused.json as Record<string, unknown>).error).toBe('invalid-request')
+    expect(String((refused.json as Record<string, unknown>).message)).toMatch(/port/)
+
+    // The documented way in: name the port in the same PATCH.
+    const accepted = await call('/devices/dev-1', {
+      method: 'PATCH',
+      body: JSON.stringify({ hosts: ['192.168.1.20'], port: 8765 }),
+    })
+    expect(accepted.status).toBe(200)
+    const json = accepted.json as Record<string, unknown>
+    expect(json.hosts).toEqual(['192.168.1.20'])
+    expect(json.port).toBe(8765)
+  })
+
   it('POST /pair returns 202 + claimId immediately and pushes progress over SSE', async () => {
     mount()
     const res = new FakeResponse()

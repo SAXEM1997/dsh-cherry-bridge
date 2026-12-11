@@ -121,6 +121,8 @@ interface ConnectionOptions {
   helloProtocolVersions?: number[]
   rateBudgetPerSecond?: number
   transportRetryWaitMs?: number
+  /** The per-attempt dial bound; ⑳e shortens it so the direct phase fails fast (#438). */
+  connectTimeoutMs?: number
   wsOptions?: WsDialOptions
   /** The assembly's persist seam (issue #143); unset in every other case. */
   onAdvertisedEndpoints?: (endpoints: readonly DirectEndpoint[]) => void
@@ -2883,6 +2885,73 @@ describe('the relay path (issue #438)', () => {
       expect(connection.state).toBe('connected')
       // DIRECT FIRST: the relay ledger stays empty although it would have answered.
       expect(relay.rendezvous).toBe(0)
+      expect(fakeInfo.fake.methodCount('connection.hello')).toBe(1)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳d a relay link that DIES is noticed at once: the device goes offline without waiting for a request', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts: [],
+        security: {},
+        ports: {},
+        port: 0,
+        relay: { origin: relay.origin, targetId },
+      })
+      const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions })
+      await connection.connect()
+      expect(connection.state).toBe('connected')
+
+      // Kill the relay under a LIVE session. The direct dial watches its socket
+      // for exactly this; a relay link that did not would sit "online" until the
+      // next request or the heartbeat (#438 review).
+      relay.dropAll()
+
+      await vi.waitFor(() => expect(connection.state).not.toBe('connected'), { timeout: 3_000 })
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳e every direct host fails and the relay carries the connection', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    // A reliably-closed loopback port stands in for a stale address.
+    const probe = createServer()
+    const closedPort = await new Promise<number>((resolve) => {
+      probe.listen(0, '127.0.0.1', () => resolve((probe.address() as AddressInfo).port))
+    })
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts: ['127.0.0.2'],
+        security: { '127.0.0.2': 'ws' },
+        ports: { '127.0.0.2': closedPort },
+        port: closedPort,
+        relay: { origin: relay.origin, targetId },
+      })
+      const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions, connectTimeoutMs: 300 })
+
+      await connection.connect()
+
+      expect(connection.state).toBe('connected')
+      expect(relay.rendezvous).toBe(1)
       expect(fakeInfo.fake.methodCount('connection.hello')).toBe(1)
     } finally {
       await relay.stop()

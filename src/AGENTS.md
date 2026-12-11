@@ -69,23 +69,35 @@ relay?}`) per handshake, awaited INSIDE it after authenticate, bounded by
 `ENDPOINTS_LEARN_TIMEOUT_MS` (2 s) so one hung call cannot outlive a tool's
 `connecting` window. EVERY failure is silent: `#learnEndpoints`
 wraps everything after the capability gate in one `catch` and cannot reject.
-An answer that does not name the pinned `desktopIdentity` is discarded WHOLE;
-`advertisedSnapshot` then filters endpoints by `advertisedEndpointSchema`
-(loopback rejected, host normalized) and the relay by `relayEndpointSchema`,
-one junk entry never discarding the other half. Learned hosts join the archive
-as candidates — see [Device archive](#device-archive-schemeport-per-host).
+An answer not naming the pinned `desktopIdentity` is discarded WHOLE;
+`advertisedSnapshot` filters endpoints by `advertisedEndpointSchema` (loopback
+rejected, host normalized) and the relay by `relayEndpointSchema`, one junk
+entry never discarding the other half. Learned hosts join the archive as
+candidates — see [Device archive](#device-archive-schemeport-per-host).
 
 **Relay dialing (#438).** `@cherrystudio/relay-client@0.1.0` (pinned; deps
 `relay-protocol` + `@libp2p/utils`) reaches a desktop with no public address.
-`connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
+It declares **no license** (`relay-client` and `relay-protocol` alike, while the
+protocol/transport pins are MIT) — an accepted risk recorded here, not a
+forgotten column: both are Cherry first-party packages pulled from the public
+registry, never redistributed by this tarball (they are `dependencies`,
+externalized in `dist`), and the answer is an upstream license, not a vendored
+copy. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
 relay-ONLY (`endpoints: []`). Dial order: every direct candidate, THEN the relay
-once (a relay-only record walks straight to it). The archive keeps it in
-`DeviceRecord.relay` (OPTIONAL, versionless like `forgottenHosts`), taught by
-each handshake via `learnRelay`; `relay: null` never clears it, and a re-pair
-under the same id is refused by the pin guard. A refused UPGRADE (401/403, read
-off the socket's last error: we never send a grant) is `relay-grant-required` —
-the official entry wants a Cherry Cloud grant we cannot mint, so the verdict
-names self-hosting instead of retrying; everything else is `relay-unreachable`.
+once (a relay-only record walks straight to it) — and the DIRECT phase is
+bounded to ONE connect timeout when a relay exists (the official app races the
+relay at 5 s; we cap the whole walk instead), so stale addresses cannot starve
+the fallback. Pairing reserves the relay's slice the same way
+(`relayReserveMs`). A relay link is WATCHED like a socket (`stream.on('close')`
+→ `#onLinkLost`), or a dead relay would look online until the next request.
+The archive keeps the endpoint in `DeviceRecord.relay` (OPTIONAL, versionless
+like `forgottenHosts`), taught by each handshake via `learnRelay`; `relay: null`
+never clears it, and a re-pair under the same id is refused by the pin guard.
+A refused UPGRADE (401/403, read off the socket's last error: we never send a
+grant) is `relay-grant-required` — the official entry wants a Cherry Cloud
+grant we cannot mint, so the verdict names self-hosting instead of retrying;
+everything else is `relay-unreachable`. Both faces render the verdict through
+ONE helper (`src/relay.ts`), which clips the peer-supplied origin.
 The `origin` rules are the PIN's (`relayOriginSchema`).
 
 **Pacing: two tiers against the desktop's allowances.**
@@ -185,21 +197,17 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
   `AGGREGATE_BYTES` is judged between messages), plus the parts cache's 32 MiB
   per device.
 - **A slice window does not change that peak (#329).** Slices are decoded as
-  they are CONSUMED, one at a time, so the 3× stands per content; the window
-  costs at most 8 undecoded slices. It fills only by PREDICTION (a run of full
-  contiguous slices fixes the stride);
-  any deviation DISCARDS it. A
-  window is never awaited, only pre-observed: an unanswered sibling would hold a
-  deadline-less read for the rpc default. Its EFFECTIVE
-  width is `min(8, reported / 2)`, so a peer reporting none falls back to 4.
+  they are CONSUMED, so the 3× stands per content; the window costs at most 8
+  undecoded slices, fills only by PREDICTION (a run of full contiguous slices
+  fixes the stride, any deviation DISCARDS it), and is never awaited, only
+  pre-observed. Its effective width is `min(8, reported / 2)`.
 - **The gate's boundary with the deadline (issue #21).** While a caller is
   QUEUED it honours its budget: at the deadline it leaves the queue and fails
-  (`ContentGateTimeoutError`, which the projection degrades to one part's
-  `unavailable`). A slot that frees after the deadline but before that timer
-  runs is RE-CHECKED and passed on, never spent. Once a walk is RUNNING the gate
-  does not interrupt it — its per-slice requests carry the deadline to the
-  transport, which is where the I/O stops. Interrupting in both places would
-  make "cancelled but still reading" an unexplainable state.
+  (`ContentGateTimeoutError` → the part degrades to `unavailable`). A slot that
+  frees after the deadline but before that timer runs is RE-CHECKED and passed
+  on, never spent. A RUNNING walk is never interrupted by the gate — its
+  per-slice requests carry the deadline to the transport. Interrupting in both
+  places would make "cancelled but still reading" unexplainable.
 
 ### Read cache: the parts-list RESULT, fenced by the peer's own revision
 
@@ -233,12 +241,10 @@ this beside the cache).
   projection; the held records stay the peer's complete answer and every part
   is re-attempted next read.
 - **Sizing**: `JSON.stringify(page.items).length` (the `AGGREGATE_BYTES`
-  proxy). It excludes `{ref}` text (the multi-megabyte half) but INCLUDES
-  inline text — up to the peer's 4,096-char `INLINE_TEXT_LIMIT` per part, so a
-  few hundred fat parts can reach the 1 MiB entry cap.
-  `MESSAGE_CACHE_BYTES_PER_DEVICE` = 32 MiB. Two independent bounds: an entry
-  over either cap is refused — one the device can never fit must not evict it
-  wholesale to store itself.
+  proxy) — it excludes `{ref}` text but INCLUDES inline text, so a few hundred
+  fat parts can reach the 1 MiB entry cap. `MESSAGE_CACHE_BYTES_PER_DEVICE` =
+  32 MiB; an entry over either cap is refused, never stored by evicting the
+  device wholesale.
 - **Eviction is FIFO** — `Map` order IS the policy (the same choice `#remember`
   documents). A **refresh keeps the key's insertion position** (a rewrite, not
   a use; delete-then-set would make it LRU). Room is made BEFORE a
@@ -270,19 +276,18 @@ this beside the cache).
 ### Walks: what is tolerated, what is refused
 
 - **Empty pages.** The desktop's pinned-list walk legally answers
-  `{items: [], nextCursor: 'entity:'}` once per walk (the pin→entity section
-  transition). Tolerance is **2 consecutive** advancing empty pages; the **3rd**
-  refuses. Any non-empty page resets the count.
+  `{items: [], nextCursor: 'entity:'}` once per walk (the pin→entity
+  transition). Tolerance is **2 consecutive** advancing empty pages, the **3rd**
+  refuses; any non-empty page resets the count.
 - **A page whose `items` is not an array** (wrong type, or absent) is a
   PROTOCOL violation, refused on EVERY page, terminal or not: `pageOf` types the
   field `array(item)`, so a page with no rows says `items: []`. Read as an empty
   page it loses a whole page silently — on a terminal page even as
   `truncated: false`. The throw names the shape it got (`missing`, `null`, …)
   and never the payload, and runs **before** the dropped-item bookkeeping.
-- **Cursors.** A cursor that does not advance is refused, and so is a cursor
-  that **loops back** to one already served (a `seen` set per walk) — never spun
-  on. `MAX_AGGREGATE_PAGES` (10,000) is the backstop for every other
-  non-terminating shape.
+- **Cursors.** A non-advancing cursor is refused, and so is one that **loops
+  back** to a served position (a `seen` set per walk). `MAX_AGGREGATE_PAGES`
+  (10,000) backstops every other non-terminating shape.
 - **Ordering of guards.** The stuck-cursor check runs **before** the empty-page
   tolerance, so tolerating empties cannot blunt the no-progress guard.
 - A truncated walk is **always surfaced** (`truncationReason` + stop-point
@@ -306,14 +311,11 @@ at all: since #12 a read whose link dies waits up to `transportRetryWaitMs`
 (5 s), so a flapping link's ~30 requests each absorbed it (#3, #21).
 
 - **One instant, derived once.** `AssemblyDeadline` = `startedAt + window +
-  clamp(window, WAIT_ANSWER_TAIL_FLOOR_MS, WAIT_ANSWER_TAIL_MS)` — one more
-  window, floored at 1 s (the tool's window has a 1 ms minimum, and a 1 ms
-  budget would return the stub receipt for a reply one round trip away) and
-  capped at 15 s (the largest single item in the walk is one 32 MiB `{ref}` at
-  ~1,365 slices, which the content tier's 5 ms admission spacing alone bounds at
-  ~7 s — a slice window removes the round-trip term, never the pacing term; the
-  rest of the walk is bounded to 20 messages). It is built on `performance.now()`, the same
-  monotonic clock as the waiter's own deadline.
+  clamp(window, WAIT_ANSWER_TAIL_FLOOR_MS, WAIT_ANSWER_TAIL_MS)` — floored at 1 s
+  (a 1 ms budget would return the stub receipt for a reply one round trip away)
+  and capped at 15 s (one 32 MiB `{ref}` is ~1,365 slices, whose 5 ms admission
+  spacing alone costs ~7 s; the walk is bounded to 20 messages). It rides
+  `performance.now()`, the waiter's own clock.
 - **Every wait is charged to it, where the wait happens.** The rpc layer clamps
   a request's own timeout to `min(timeoutMs, remaining)` (so a budget farther
   away never lengthens one, and one stuck request cannot eat a whole answer);
@@ -366,12 +368,10 @@ are `limit`, the safety breaker and the byte budgets.
 
 ### Stop-point cursors (the teaching case)
 
-`messagesResumeCursor` is a stop point **and** an input: `cherry_read` takes it
-back as its own `messagesResumeCursor` argument (#26). The marker a walk emits
-is the token a walk accepts — **round-trip symmetry** is the invariant, and both
-message-walk faces (the read face and the terminal/timeout/idle aggregate)
-derive it from the SAME helper, `messageResumeToken`, so they cannot drift into
-two dialects.
+`messagesResumeCursor` is a stop point **and** an input (#26). The marker a walk
+emits is the token a walk accepts — **round-trip symmetry** — and both
+message-walk faces derive it from the SAME helper (`messageResumeToken`), so
+they cannot drift into two dialects.
 
 Three `truncationReason` values mean different things:
 
@@ -736,9 +736,10 @@ reconnect.
 
 `desktopIdentity` is decoded at PARSE time with the transport's own
 `peerIdFromString`: a pin that does not DECODE is `invalid-payload` before any
-socket; a decodable non-Ed25519 pin still fails post-open (`channel:`).
-ONE 30 s `dialBudgetMs` bounds the walk; unreached candidates are named. Claim
-re-anchors a fresh 120 s guard; peer `expired` is the real bound.
+socket; a decodable non-Ed25519 pin still fails post-open (`channel:`). ONE
+30 s `dialBudgetMs` bounds the walk, the relay's slice reserved inside it;
+unreached candidates are named. Claim re-anchors a fresh 120 s guard; peer
+`expired` is the real bound.
 A failed PRE-OPEN dial is `timeout:` or `websocket:` (the `ws` code kept); a POST-OPEN channel failure in the dial is `channel:` (a CLAIM failure is not tagged).
 Each segment is capped: `FAILURE_LABEL_MAX` = 128 clips an over-long host
 (keeping its port) and `FAILURE_SEGMENT_MAX` = 240 caps the whole
@@ -913,16 +914,14 @@ clipped where it is RENDERED**: `clipText` (one detail, `… (+N chars)`) or
 `deviceId` is exempt.
 
 **A CAUGHT failure renders as ONE bounded string** — `failureText` (the message,
-`LOG_TEXT_MAX`) — in every catch that PEER traffic reaches: the notification
-router, a background re-ensure, an ack, a best-effort close, the connect
-rejection. Never hand the error OBJECT to `console.*`: it prints the name, the
-message and the whole stack (own properties too, once a devtools inspect
-expands it), so peer text arrives unbounded. A purely LOCAL catch keeps the
-object print on purpose — no peer text can reach it and the stack is the useful
-part: an fs quarantine, the host registry, our own listener/settle fan-out, a
-REST route's synchronous construction. `failureText` cannot throw, because it
-runs inside those catches. A TOOL RESULT is deliberately NOT bounded: it is the
-model's signal, and the peer is the user's own Noise-authenticated desktop.
+`LOG_TEXT_MAX`) — in every catch PEER traffic reaches: the notification router,
+a background re-ensure, an ack, a best-effort close, the connect rejection.
+Never hand the error OBJECT to `console.*`: it prints name, message and the
+whole stack, so peer text arrives unbounded. A purely LOCAL catch keeps the
+object print — no peer text can reach it: an fs quarantine, the host registry,
+our listener/settle fan-out, a REST route's construction. `failureText` cannot
+throw, because it runs inside those catches. A TOOL RESULT is deliberately NOT
+bounded: it is the model's signal.
 
 ### Trust fence
 
@@ -981,7 +980,7 @@ Notable faces:
 | 2.2.7: Cherry Relay — the desktop dials OUT to `wss://<origin>/v1/relay`, so a client reaches it with no public port; relay-only invitations are **QR v4**, and `connection.endpoints` gains `relay` | `relay` is on every status, so its presence is not proof the listener is ready (see [Relay dialing](#relay-dialing-438)) |
 | `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
 
-**Trap in the official app.** Its scope layer honours `details.retryable:
-false` but has no adaptive page size, so a byte-budget `RESOURCE_EXHAUSTED`
-never converges; ours is the byte-safe **clamp**.
+**Trap in the official app.** Its scope layer honours `details.retryable:false`
+but has no adaptive page size, so a byte-budget `RESOURCE_EXHAUSTED` never
+converges; ours is the byte-safe **clamp**.
 

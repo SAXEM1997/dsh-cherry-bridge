@@ -3142,6 +3142,38 @@ const CHERRY_SUBAGENT_TOOL_DEFAULT = "cherry_subagent";
 * the wire.
 */
 const MESSAGE_TEXT_MAX_CHARS = 32768;
+/**
+* The relay dial's verdict, shared by pairing and the pool so the two cannot
+* drift into two spellings of one judgement.
+*
+* A refused UPGRADE is the grant arm: the relay answered, and its answer was
+* "not without a credential". The status line lives ONLY in the socket's own
+* last error — `connectRelayStream` words a refused upgrade generically, and
+* raises its `RelayAccessGrantError` solely when it was GIVEN a grant, which
+* this plugin never has. Everything else is reachability.
+*/
+function relayVerdict(error, relay, socketFailure) {
+	const origin = clipText(relay.origin, 240);
+	if (/\b40[13]\b/.test(socketFailure ?? "")) return {
+		kind: "grant-required",
+		message: `the relay at ${origin} refused the connection (HTTP 401/403): this entry is grant-protected, and this plugin cannot present a Cherry Cloud access grant. Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.`
+	};
+	return {
+		kind: "unreachable",
+		message: `relay ${origin} unreachable: ${clipText(error instanceof Error ? error.message : String(error), 240)}`
+	};
+}
+/**
+* How much of a dial budget the relay gets when an invitation offers one
+* (issue #438 S4). Direct candidates run against `dialDeadline - reserve`, so
+* a long list of dead addresses cannot spend the whole budget before the relay
+* is even tried. A reserve of HALF the budget (capped by the per-attempt bound)
+* keeps the direct walk first choice without letting it starve the fallback.
+*/
+function relayReserveMs(hasRelay, dialBudgetMs, connectTimeoutMs) {
+	if (!hasRelay) return 0;
+	return Math.min(connectTimeoutMs, Math.floor(dialBudgetMs / 2));
+}
 //#endregion
 //#region src/connection.ts
 /**
@@ -3150,13 +3182,9 @@ const MESSAGE_TEXT_MAX_CHARS = 32768;
 * entry is grant-protected, and this plugin never presents a Cherry Cloud
 * grant, so retrying cannot change it. Everything else is reachability.
 */
-/** The origin's cap in a relay verdict: pairing's `FAILURE_SEGMENT_MAX`, the one bound both faces share. */
-const RELAY_ORIGIN_MAX = 240;
+/** A relay dial's failure, worded by the ONE shared verdict (src/relay.ts). */
 function relayDialFailure(error, relay, socketFailure) {
-	const message = error instanceof Error ? error.message : String(error);
-	const origin = clipText(relay.origin, RELAY_ORIGIN_MAX);
-	if (/\b40[13]\b/.test(socketFailure ?? "")) return /* @__PURE__ */ new Error(`relay ${origin} refused the connection (HTTP 401/403): the entry is grant-protected and this plugin cannot present a Cherry Cloud access grant — self-host a relay and point the desktop at it, or pair from the official Cherry Studio app`);
-	return /* @__PURE__ */ new Error(`relay ${origin} unreachable: ${message}`);
+	return new Error(relayVerdict(error, relay, socketFailure).message);
 }
 /**
 * The transport call the dial hands a socket to (see
@@ -4292,7 +4320,7 @@ var DeviceConnection = class {
 		this.#cycle = defer();
 		if (!this.#running) return;
 		const delay = this.#backoffDelay();
-		const hint = isAllHostsUnreachable(error) ? " — all candidate addresses were unreachable; if the desktop moved, update them via the device card 地址维护 (address maintenance)" : "";
+		const hint = isAllHostsUnreachable(error) && this.record.hosts.length > 0 ? " — all candidate addresses were unreachable; if the desktop moved, update them via the device card 地址维护 (address maintenance)" : isAllHostsUnreachable(error) ? " — the relay was the only path for this device; check the relay and the desktop's relay settings" : "";
 		const detail = error instanceof Error ? error.message : String(error);
 		console.warn(`[cherry-remote] device ${this.record.deviceId} offline (${clipText(detail, 240)}); reconnecting in ${delay}ms${hint}`);
 		this.#setTimer("backoff", setTimeout(() => this.#tryEstablish(), delay));
@@ -4327,7 +4355,12 @@ var DeviceConnection = class {
 		this.#setState("connecting");
 		if (this.record.hosts.length === 0 && this.record.relay === void 0) throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, /* @__PURE__ */ new Error("the device record has no candidate hosts"));
 		let lastError = /* @__PURE__ */ new Error(`device ${this.record.deviceId}: all candidate hosts unreachable`);
+		const directDeadline = this.record.relay === void 0 ? Number.POSITIVE_INFINITY : performance.now() + this.#connectTimeoutMs;
 		for (const host of this.#dialOrder()) {
+			if (directDeadline - performance.now() <= 0) {
+				lastError = /* @__PURE__ */ new Error(`device ${this.record.deviceId}: the direct dial budget was spent`);
+				break;
+			}
 			if (!this.#running || epoch !== this.#epoch) throw new CancelledError();
 			let link;
 			try {
@@ -4397,7 +4430,7 @@ var DeviceConnection = class {
 		else untried.push(host);
 		return [...untried, ...demoted];
 	}
-	async #dial(host, port, epoch) {
+	async #dial(host, port, epoch, timeoutMs = this.#connectTimeoutMs) {
 		const ws = new WebSocket(directEndpointUrl({
 			host,
 			port,
@@ -4406,7 +4439,7 @@ var DeviceConnection = class {
 		const controller = new AbortController();
 		const opened = new Promise((resolve) => ws.once("open", () => resolve()));
 		const failure = new Promise((_, reject) => {
-			const timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`connect to ${host}:${port} timed out`)), this.#connectTimeoutMs);
+			const timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`connect to ${host}:${port} timed out`)), timeoutMs);
 			ws.once("open", () => clearTimeout(timer));
 			ws.once("error", (error) => {
 				clearTimeout(timer);
@@ -4480,6 +4513,7 @@ var DeviceConnection = class {
 		} catch (error) {
 			throw relayDialFailure(error, relay, createSocket.lastFailure());
 		}
+		stream.addEventListener("close", () => this.#onLinkLost(epoch, "relay stream closed"));
 		let channel;
 		try {
 			channel = await this[CHANNEL_SEAM].connectSecureChannel(stream, {
@@ -5342,7 +5376,7 @@ async function dialRelay(relay, identity, desktopIdentity, protocolVersions, tim
 	const controller = new AbortController();
 	let timer;
 	const timedOut = new Promise((_, reject) => {
-		timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`timeout: relay ${relay.origin} timed out`)), timeoutMs);
+		timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`timeout: relay ${clipText(relay.origin, 240)} timed out`)), timeoutMs);
 	});
 	try {
 		const connecting = (async () => {
@@ -5398,10 +5432,9 @@ async function dialRelay(relay, identity, desktopIdentity, protocolVersions, tim
 */
 function relayFailure(error, relay, socketFailure) {
 	const message = error instanceof Error ? error.message : String(error);
-	const origin = clipText(relay.origin, FAILURE_SEGMENT_MAX);
-	if (/\b40[13]\b/.test(socketFailure ?? "")) return new PairingError("relay-grant-required", `the relay at ${origin} refused the connection (HTTP 401/403): this entry is grant-protected, and this plugin cannot present a Cherry Cloud access grant. Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.`);
 	if (message.startsWith("channel:")) return error instanceof Error ? error : new Error(message);
-	return new PairingError("relay-unreachable", `relay ${origin} unreachable: ${message}`);
+	const verdict = relayVerdict(error, relay, socketFailure);
+	return new PairingError(verdict.kind === "grant-required" ? "relay-grant-required" : "relay-unreachable", verdict.message);
 }
 /** Destroys a temporary channel: client, Noise channel, socket, abort signal. */
 function destroy(temp) {
@@ -5464,6 +5497,7 @@ async function pairWithPayload(opts) {
 	const connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
 	const dialBudgetMs = typeof opts.dialBudgetMs === "number" && Number.isFinite(opts.dialBudgetMs) ? opts.dialBudgetMs : DEFAULT_DIAL_BUDGET_MS;
 	const dialDeadline = performance.now() + dialBudgetMs;
+	const directDeadline = dialDeadline - relayReserveMs(payload.relay !== void 0, dialBudgetMs, connectTimeoutMs);
 	report("connect");
 	const failures = [];
 	const targets = [...payload.candidates.map((candidate) => ({
@@ -5479,14 +5513,14 @@ async function pairWithPayload(opts) {
 	let approved;
 	for (const target of targets) {
 		const { label } = target;
-		const remaining = dialDeadline - performance.now();
+		const remaining = (target.kind === "relay" ? dialDeadline : directDeadline) - performance.now();
 		if (remaining <= 0) {
 			failures.push(failureSegment(label, `not attempted (the ${dialBudgetMs} ms dial budget was exhausted before this candidate)`));
 			continue;
 		}
 		let temp;
 		try {
-			temp = await target.dial(Math.min(connectTimeoutMs, remaining));
+			temp = await target.dial(Math.max(1, Math.floor(Math.min(connectTimeoutMs, remaining))));
 		} catch (error) {
 			if (target.kind === "relay" && error instanceof PairingError) throw error;
 			failures.push(failureSegment(label, error instanceof Error ? error.message : String(error)));
@@ -15920,6 +15954,10 @@ async function patchDevice(req, res, route, deviceId) {
 		patch = parsePatch(await readJsonBody(req));
 	} catch (error) {
 		writeError(res, 400, "invalid-request", error instanceof Error ? error.message : String(error));
+		return;
+	}
+	if (existing.hosts.length === 0 && existing.relay !== void 0 && existing.port === 0 && patch.hosts !== void 0 && patch.port === void 0) {
+		writeError(res, 400, "invalid-request", "this device is reached only through the relay: a PATCH that adds `hosts` must also name `port`");
 		return;
 	}
 	const previousEnabled = existing.enabled;

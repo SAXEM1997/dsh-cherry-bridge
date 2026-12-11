@@ -600,6 +600,61 @@ describe('pairWithPayload over a real loopback channel', () => {
     expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(1)
   }, 20_000)
 
+  it('⑰i a budget-hungry dead candidate cannot starve the relay: the reserve keeps it a chance', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+    const targetId = 'ab'.repeat(32)
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+
+    // THREE TCP listeners that ACCEPT and never speak: each ws upgrade hangs
+    // until the dial timeout, so together they would consume more than the whole
+    // dial budget and the relay would never start without a reserve (#438 S4).
+    // Three, not one: a single dead candidate leaves budget for the relay either
+    // way, and the case would pass with the reserve removed.
+    const sockets: Socket[] = []
+    const servers = ['127.0.0.2', '127.0.0.3', '127.0.0.4'].map(() => createServer((socket) => sockets.push(socket)))
+    const ports: number[] = []
+    for (const [index, server] of servers.entries()) {
+      ports.push(
+        await new Promise<number>((resolve) =>
+          server.listen(0, ['127.0.0.2', '127.0.0.3', '127.0.0.4'][index]!, () =>
+            resolve((server.address() as AddressInfo).port),
+          ),
+        ),
+      )
+    }
+
+    try {
+      const record = await pair({
+        identity,
+        store,
+        payload: RELAY_ONLY_V4(fakeInfo, {
+          endpoints: [
+            { host: '127.0.0.2', port: ports[0]!, security: 'ws' },
+            { host: '127.0.0.3', port: ports[1]!, security: 'ws' },
+            { host: '127.0.0.4', port: ports[2]!, security: 'ws' },
+          ],
+          relay: { origin: relay.origin, targetId },
+        }),
+        wsOptions: insecureTlsOptions,
+        connectTimeoutMs: 400,
+        dialBudgetMs: 1_000,
+      })
+
+      expect(record.relay).toEqual({ origin: relay.origin, targetId })
+      expect(relay.rendezvous).toBe(1)
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))))
+      await relay.stop()
+    }
+  }, 30_000)
+
   it('⑰e still warns about an unknown v4 key: the arm set is keyed per version', async () => {
     const identity = await createDeviceIdentity()
     const fakeInfo = await makeApprovingFake()

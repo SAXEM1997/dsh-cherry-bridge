@@ -1880,6 +1880,27 @@ async function patchDevice(
     return
   }
 
+  // A RELAY-ONLY record has `port: 0`, the archive's explicit "no direct dial
+  // port" (#438). A PATCH that starts dialing addresses must therefore name the
+  // port in the same request: without one, `portsFor` would derive 0 for each
+  // new host and the store would refuse the write as `invalid-device` — true,
+  // but it points an operator at the wrong field. Refuse it here, naming it.
+  if (
+    existing.hosts.length === 0 &&
+    existing.relay !== undefined &&
+    existing.port === 0 &&
+    patch.hosts !== undefined &&
+    patch.port === undefined
+  ) {
+    writeError(
+      res,
+      400,
+      'invalid-request',
+      'this device is reached only through the relay: a PATCH that adds `hosts` must also name `port`',
+    )
+    return
+  }
+
   const previousEnabled = existing.enabled
   const previousHosts = existing.hosts
   const previousPort = existing.port
