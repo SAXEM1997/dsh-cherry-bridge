@@ -94,7 +94,7 @@ everything else is `relay-unreachable`. The pool LATCHES that refusal (#445):
 later attempts skip the relay (direct hosts still dial); `cherry_devices`,
 `GET /devices` and the `device-state` frame report `relayProblem:
 'grant-required'`; a close, identity-mismatch or new connection resets it, not
-the transient `offline` it suppresses. All three faces project the same
+the transient `offline` it suppresses. Every face that reports it projects the same
 literal; `relayVerdict` clips the dialing text.
 The `origin` rules are the PIN's (`relayOriginSchema`).
 

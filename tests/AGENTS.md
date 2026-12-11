@@ -16,7 +16,7 @@ Flow, mutation discipline and the once-per-merge full-suite rule are in the root
   It speaks the relay rendezvous contract (`connect` → `pending` → `start` →
   `ready`, then bridges two production `RelayStream`s to a plain-ws desktop),
   with optional `requireGrant` and `tls`. A relay behaviour is pinned through it
-  (`fakeRelaySmoke.test.ts`, ⑰b/⑰f/⑰g, connection ⑳); the desktop itself is
+  (`fakeRelaySmoke.test.ts`, ⑰b/⑰f/⑰g, connection ⑳, assembly ③ag); the desktop itself is
   still only `FakeCherry`.
 - **The fake is the peer, and it is the only one.** It models the real desktop,
   read from `_research/cherry-studio` (never from our own code). Extend it with
