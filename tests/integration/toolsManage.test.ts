@@ -25,8 +25,8 @@ import { SCOPE_DOC_VERSION } from '../../src/toolScope.js'
  * Task 10 integration suite: the MANAGEMENT `cherry_*` tools (`cherry_pair` /
  * `cherry_unpair`) and the plugin assembly's apply idempotence. The ①-③ series
  * mirrors the task brief's Step 1 scenarios; later review rounds appended
- * ③a-③af and the ⑳ series, so letter order is chronological, not topical
- * (③o after ③t, ③ab after ③af — left in place on purpose).
+ * ③a-③ag and the ⑳ series, so letter order is chronological, not topical
+ * (③o after ③t, ③ab after ③ag — left in place on purpose).
  *
  * ①-② run through the REAL registration seam (`registerCherryTools`) with the
  * real `pairWithPayload` and a real loopback Noise-XX fake desktop, so the
@@ -2215,10 +2215,10 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
       requireGrant: true,
     })
+    const ctx = assemblyCtx()
     try {
       const dataDir = await mkdtemp(join(tmpdir(), 'cherry-assembly-'))
       dirs.push(dataDir)
-      const ctx = assemblyCtx()
       await applyAssembly(ctx as never, {
         dataDir,
         wsTls: { rejectUnauthorized: false },
@@ -2259,6 +2259,16 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       // projection of the same latch, not a second dial's side effect.
       expect(grantRelay.upgrades).toBe(1)
     } finally {
+      // The assembly's teardown evicts the pooled connection (and its backoff
+      // timer) BEFORE the relay goes away, so a parked reconnect cannot outlive
+      // the test and hit a stopped port.
+      for (const dispose of ctx.effects.splice(0)) {
+        try {
+          await dispose()
+        } catch (error) {
+          console.warn('[cherry-remote] assembly dispose failed', error)
+        }
+      }
       await grantRelay.stop()
     }
   }, 20_000)
