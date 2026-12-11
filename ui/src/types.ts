@@ -101,7 +101,7 @@ export type PairingPhase = 'idle' | 'submitting' | 'waiting' | 'done' | 'failed'
  * publishes after the 202: `POST /pair` returns immediately, so a failure is not
  * an HTTP status — it arrives as a `pairing-progress` frame whose `stage` is
  * `verdict.error` (src/httpApi.ts `startPairing`), and `PairingErrorKind` is
- * `invalid-payload | rejected | expired | unreachable`. Every one of them must
+ * `invalid-payload | relay-only | rejected | expired | unreachable`. Every one of them must
  * end the run, or the wizard sits in 'waiting' forever with a disabled submit
  * button. `pairing-failed` is the non-`PairingError` fallback verdict, and
  * `archive-quarantined` is the damaged-`devices.json` refusal — also a terminal
@@ -113,6 +113,7 @@ export const TERMINAL_STAGES = [
   'expired',
   'unreachable',
   'invalid-payload',
+  'relay-only',
   'pairing-failed',
   'archive-quarantined',
 ] as const
@@ -151,6 +152,8 @@ export const STAGE_LABELS: Record<string, string> = {
   // The everyday failure: the desktop is off, asleep, or off the network.
   unreachable: dictionaries.zh['wizard.stage.unreachable']!,
   'invalid-payload': dictionaries.zh['wizard.stage.invalid-payload']!,
+  // Well-formed but unreachable from this build: the QR names only a relay.
+  'relay-only': dictionaries.zh['wizard.stage.relay-only']!,
   // The plugin's own archive is unreadable: nothing here can fix it, and a
   // retry will fail identically until an operator moves the bad file aside.
   'archive-quarantined': dictionaries.zh['wizard.stage.archive-quarantined']!,
@@ -179,6 +182,7 @@ export const STAGE_KEYS: Record<string, string> = {
   expired: 'wizard.stage.expired',
   unreachable: 'wizard.stage.unreachable',
   'invalid-payload': 'wizard.stage.invalid-payload',
+  'relay-only': 'wizard.stage.relay-only',
   'archive-quarantined': 'wizard.stage.archive-quarantined',
 }
 

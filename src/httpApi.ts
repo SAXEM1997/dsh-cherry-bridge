@@ -857,10 +857,18 @@ function projectState(device: DeviceRecord, connect: (deviceId: string) => Conne
 // Registration
 // ---------------------------------------------------------------------------
 
-/** Maps a pairing failure to the HTTP verdict; invalid payload ≠ peer failure. */
+/**
+ * Maps a pairing failure to the HTTP verdict; a local refusal is not a peer
+ * failure. `relay-only` rides with `invalid-payload` on 400: both are this
+ * side's verdict about the PAYLOAD (one says it is malformed, the other that
+ * it is valid but names a transport this build lacks), and neither is the
+ * peer answering 5xx.
+ */
 function pairingVerdict(error: unknown): { status: number; error: string; message: string } {
   if (error instanceof PairingError) {
-    if (error.kind === 'invalid-payload') return { status: 400, error: error.kind, message: error.message }
+    if (error.kind === 'invalid-payload' || error.kind === 'relay-only') {
+      return { status: 400, error: error.kind, message: error.message }
+    }
     return { status: 502, error: error.kind, message: error.message }
   }
   return {

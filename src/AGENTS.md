@@ -16,15 +16,16 @@ Pinned at **exact versions**, no `^`, with contract assertions on the pins:
 
 | Package | Version |
 | --- | --- |
-| `@cherrystudio/remote-protocol` | `0.10.0` |
-| `@cherrystudio/remote-transport` | `0.2.5` |
+| `@cherrystudio/remote-protocol` | `0.13.0` |
+| `@cherrystudio/remote-transport` | `0.3.0` |
 | `ws` | `8.22.0` |
 | `zod` | `4.3.4` |
 
-Desktop 2.2.5 ships 0.10.0 / 0.2.8; 2.2.2 ships 0.8.0 / 0.2.6; 2.1.8–2.1.10
-ship 0.7.0 / 0.2.5 — the wire is identical in all three (surfaces: the range
-table below; no JS delta in 0.2.6 / 0.2.8; #381 keeps the transport pin).
-2.2.5 smoke: e2e checklist, 0.4.4.
+Desktop versions ship: 2.2.7–2.2.8 → 0.13.0 / 0.3.0; 2.2.5 → 0.10.0 / 0.2.8;
+2.2.2 → 0.8.0 / 0.2.6; 2.1.8–2.1.10 → 0.7.0 / 0.2.5. The wire VERSION (`[1]`)
+is identical across all of them, and later releases only ADD surfaces (table
+below); the 0.13.0 bump (#437) is for QR v4 — a 0.10.0 client still speaks
+to 2.2.8.
 
 **Wire budget (from `remoteLimits` in the protocol package):**
 
@@ -64,21 +65,17 @@ message page widens to the negotiated `pageItems`; `RESOURCE_EXHAUSTED` with
 **Advertised endpoints (#143).** The hello `connectionEndpointsVersion` bit
 (strictly `1`; absent through 2.1.3 — 2.1.4 already answers both the bit and
 the method) unlocks ONE best-effort
-`connection.endpoints` (`{domain:'agent'}` → `{desktopIdentity, endpoints}`) per
-handshake, awaited INSIDE it after authenticate and bounded by
-`ENDPOINTS_LEARN_TIMEOUT_MS` (2 s). That bound is derived in ONE narrow sense:
-this wait alone stays below `DEVICE_SETTLE_WAIT_MS` (5 s), so a peer that hangs
-on this one call cannot by itself outlive the window a tool waits for
-`connecting` — the handshake's other waits (a 10 s dial, hello/authenticate on
-the 60 s rpc default) already can, and are not this constant's business. The
-desktop gates the call on the authenticated session and can refuse it (gateway
-not running), so EVERY failure is silent — structurally: `#learnEndpoints` wraps
-everything after the capability gate in one `catch` (a refused or wedged call, a
-malformed answer, a throwing assembly hook), and cannot reject. The answer is discarded
-WHOLE when it does not name the pinned `desktopIdentity`, and each entry is
-filtered by the peer's own `advertisedEndpointSchema` (rejects loopback,
-normalizes the host). Learned hosts join the archive as candidates — see
-[Device archive](#device-archive-schemeport-per-host).
+`connection.endpoints` (`{domain:'agent'}` → `{desktopIdentity, endpoints,
+relay?}`) per handshake, awaited INSIDE it after authenticate and bounded by
+`ENDPOINTS_LEARN_TIMEOUT_MS` (2 s). The bound is narrow on purpose: this wait
+alone stays below `DEVICE_SETTLE_WAIT_MS` (5 s), so a peer that hangs on this
+one call cannot by itself outlive a tool's `connecting` window.
+EVERY failure is silent: `#learnEndpoints` wraps everything after the capability
+gate in one `catch`, and cannot reject. The answer is discarded WHOLE when it
+does not name the pinned `desktopIdentity`, and each entry is filtered by the
+peer's own `advertisedEndpointSchema` (rejects loopback, normalizes the host);
+`relay` is not consumed yet (#438). Learned hosts join the archive as candidates
+— see [Device archive](#device-archive-schemeport-per-host).
 
 **Pacing: two tiers against the desktop's allowances.**
 
@@ -166,8 +163,7 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
   finish, not a proof about the content. A part above it is `unavailable`.
 - Assembling one ref's content holds roughly **3× its size** at peak: the
   decoded slices, the single concatenation the digest and decoder need, and
-  the decoded string. That is the price of never hashing or decoding a mutable
-  buffer.
+  the decoded string. That is the price of never hashing a mutable buffer.
 - An aggregate reads refs **sequentially**, so its own peak is one ref's 3×.
   Across calls, ONE process-wide gate (`ContentReadGate`, issue #39) bounds how
   many refs are being assembled at once: `DEFAULT_CONTENT_READ_CONCURRENCY` = 4,
@@ -230,7 +226,7 @@ this beside the cache).
 - **Sizing**: `JSON.stringify(page.items).length` (the `AGGREGATE_BYTES`
   proxy). It excludes `{ref}` text (the multi-megabyte half) but INCLUDES
   inline text — up to the peer's 4,096-char `INLINE_TEXT_LIMIT` per part, so a
-  few hundred fat inline parts can legitimately reach the 1 MiB entry cap.
+  few hundred fat parts can reach the 1 MiB entry cap.
   `MESSAGE_CACHE_BYTES_PER_DEVICE` = 32 MiB. Two independent bounds: an entry
   over either cap is refused — one the device can never fit must not evict it
   wholesale to store itself.
@@ -364,8 +360,8 @@ absorbed it — a 1 s window answering ~150 s later (#3, #21).
   snapshot deliberately: a slow-but-successful snapshot must not leave the walk
   with nothing, so the phases are bounded separately.
 
-What this is NOT: a global `cherry_read`/list-tool budget — they take no
-deadline; their bounds are `limit`, the safety breaker and the byte budgets.
+Not a global `cherry_read`/list budget: they take no deadline; their bounds
+are `limit`, the safety breaker and the byte budgets.
 
 ### Stop-point cursors (the teaching case)
 
@@ -520,9 +516,8 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   cut, and the remedy follows the reason as set out above. The comparison is
   `<=`, so exactly 4,096 characters is still emitted. The guard measures the
   string it is about to hand out, never a reconstruction of its length, so a
-  format change cannot leave it behind. This is about what the tool ACCEPTS; a
-  well-behaved peer is far below it, since `opaqueId` caps a cursor at 256
-  characters.
+  format change cannot leave it behind. A well-behaved peer is far below it:
+  `opaqueId` caps a cursor at 256 characters.
 - **The `after:` arm's LENGTH case is pinned on the function; its CONTENT case
   runs through the tool.** Projecting the anchor message sends the same id to
   `agent.parts.list`, so an id above the token ceiling fails its parts walk and
@@ -951,24 +946,25 @@ refuse; (3) `Origin` present and not same-origin with `Host` → refuse;
 
 - **`.scratch-csa`** (gitignored) — the official Cherry Studio **app**
   (`CherryHQ/cherry-studio-app`), the **same role we play** (protocol *client*).
-  Its remote layer is `src/backend/services/remoteAgent/` — "what the official
-  client does" comes from there. **v0.5.5** moves the pins to 0.8.0 / 0.2.6 — additive
-  `agent.tasks.*` only, our wire unchanged (ADR-0001) — SERVED since desktop
-  **2.2.1**.
+  Its remote layer is `src/backend/services/desktopConnections/`: "what the
+  official client does" comes from there (v0.7.0 pairs QR v4 and dials relay).
 - **`_research/cherry-studio`** — the **desktop** source, the protocol **server**
-  of record: a shallow `blob:none` clone carrying tags `v2.1.6` (`90b234e`)
-  through `v2.2.2`. Diff TREES between tags; attribute a change
-  with the GitHub API, not `git log` (the graft hides the range). The faces we
-  depend on are `src/main/services/remoteAccess/` and
-  `packages/remote-{protocol,transport}`; `RemoteAccessService.ts` carries both
-  rate lines. Read-only research.
+  of record: a shallow `blob:none` clone, tags `v2.1.6` (`90b234e`) through
+  `v2.2.8`. Diff TREES between tags; attribute a change with the GitHub API, not
+  `git log` (the graft hides the range). Faces we depend on:
+  `src/main/services/remoteAccess/` and `packages/remote-{protocol,transport}`;
+  `RemoteAccessService.ts` carries both rate lines. Read-only research.
 - `node_modules/@cherrystudio/remote-protocol` / `remote-transport` are the
-  protocol schema source of truth for what we send and decode.
+  protocol schema source of truth for what we send and decode. A second
+  first-party repo, `_research/cherry-studio-relay-server`, owns the Relay
+  rendezvous/framing contract (`@cherrystudio/relay-client`,
+  `@cherrystudio/relay-protocol`); relay dialing is #438.
 
-**Verified desktop range: 2.1.4 → 2.2.5.** mDNS, protocol versions (`[1]`) and
+**Verified desktop range: 2.1.4 → 2.2.8.** mDNS, protocol versions (`[1]`) and
 Noise saw **zero changes**; 2.2.1 first REGISTERS the five `agent.tasks.*`
 handlers, 2.2.2 stamps 0.8.0 / 0.2.6 behind them, 2.2.5 lifts the packages to
-0.10.0 / 0.2.8 additively; pairing only ADDED the v3 QR arm. Notable faces:
+0.10.0 / 0.2.8 additively; pairing only ADDED the v3 QR arm, then v4.
+Notable faces:
 
 | Upstream change | Impact |
 | --- | --- |
@@ -979,14 +975,15 @@ handlers, 2.2.2 stamps 0.8.0 / 0.2.6 behind them, 2.2.5 lifts the packages to
 | `agent.content.read` relaxed to 512/s | Our 32/s shared budget is unchanged; the content tier exists for throughput, not for the ceiling |
 | 2.1.5 keychain-less Linux stores the identity as plaintext 0600; identity is never regenerated | Upgrades need **no re-pairing** |
 | 2.1.7 lifts the shared allowance to 256/s; over-budget is `RATE_LIMITED` + `retryAfterMs`, not a 1011 close | No schema change; our 32/s default is far below |
-| 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — `pairingQrSchema` v2|v3 with custom host/port/security `endpoints`, tightened IPv6; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` hello bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the hello bit (#105); a byte-budget page may be SHORTER, which our walk follows |
-| 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones; the rest is byte-identical to 2.1.8 | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
-| 2.2.5: packages `0.8.0` / `0.2.6` → `0.10.0` / `0.2.8`; 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` hello bit and `MODEL_UNAVAILABLE` | A model MUST gate on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key; a disconnect also drops the session's attachment selections |
+| 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — custom host/port/security `endpoints`; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the bit (#105); a byte-budget page may be SHORTER, which our walk follows |
+| 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
+| 2.2.5: 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` bit and `MODEL_UNAVAILABLE` | Gate the model on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key; a disconnect also drops the session's attachment selections |
+| 2.2.7: Cherry Relay — the desktop DIALS OUT to `wss://<origin>/v1/relay` (a host-derived `listen` key), so a client reaches it with no public port; relay-only invitations are **QR v4** (`v:4` + `endpoints` + optional `relay`), and `connection.endpoints` gains `relay` | v4 is the only relay-only pairing entry: a v2|v3 parser refuses it (#437 accepts it; no endpoints ⇒ `relay-only`); **dialing** is #438. `relay` is on every status, so its presence is not proof the listener is ready |
 | `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
 
-**Traps in the official app (a cautionary list, not a spec).**
+**Traps in the official app.**
 
 - Its scope layer honours `details.retryable: false` but has no adaptive page
-  size, so a byte-budget `RESOURCE_EXHAUSTED` never converges; our answer is the
-  byte-safe page **clamp**.
+  size, so a byte-budget `RESOURCE_EXHAUSTED` never converges; ours is the byte-safe
+  page **clamp**.
 
