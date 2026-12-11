@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { createDeviceIdentity } from '@cherrystudio/remote-transport'
 import { DeviceStore } from '../../src/deviceStore.js'
@@ -17,6 +18,7 @@ import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
 import { asksForScopeKeys } from '../helpers/scopeInjectKeys.js'
 import { applyAssembly, settleIdentity } from '../helpers/applyAssembly.js'
 import { FakeRequest, FakeResponse } from '../helpers/fakeHttp.js'
+import { startFakeRelay } from '../loopback/fakeRelay.js'
 import { SCOPE_DOC_VERSION } from '../../src/toolScope.js'
 
 /**
@@ -516,6 +518,8 @@ describe('② cherry_unpair: forget the archive entry and tear the link down', (
 
 const PREFIX = '/cherry-remote/api'
 const HOST = '127.0.0.1:23023'
+const RELAY_TLS_KEY = fileURLToPath(new URL('../helpers/tls/key.pem', import.meta.url))
+const RELAY_TLS_CERT = fileURLToPath(new URL('../helpers/tls/cert.pem', import.meta.url))
 
 describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
   interface AssemblyCtx {
@@ -2201,6 +2205,63 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
     >
     expect(outcome['status']).toBe('approved')
   }, 15_000)
+
+  it('③ag the assembly producer stamps relayProblem on the live frame (#448 follow-up)', async () => {
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    const grantRelay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+      requireGrant: true,
+    })
+    try {
+      const dataDir = await mkdtemp(join(tmpdir(), 'cherry-assembly-'))
+      dirs.push(dataDir)
+      const ctx = assemblyCtx()
+      await applyAssembly(ctx as never, {
+        dataDir,
+        wsTls: { rejectUnauthorized: false },
+      })
+      new DeviceStore(join(dataDir, 'devices.json')).upsert({
+        ...recordFor('dev-A', 'Desk Alpha'),
+        hosts: [],
+        security: {},
+        ports: {},
+        port: 0,
+        desktopIdentity: fakeInfo.desktopIdentity,
+        relay: { origin: grantRelay.origin, targetId },
+      })
+
+      const res = new FakeResponse()
+      await ctx.server.dispatch(new FakeRequest(`${PREFIX}/events`, { host: HOST }), res)
+
+      // The snapshot's `relayProblemOf` builds the connection and dials; the
+      // tool call is the assembly's ordinary "make the pool reach the record"
+      // path, so the live producer runs against a real latched connection.
+      const devices = ctx.tools.definitions.find((definition) => definition.name === 'cherry_devices')!
+      await devices.execute({})
+
+      await vi.waitFor(
+        () => {
+          const frames = res.events<{ deviceId: string; state: string; relayProblem?: string }>(
+            'device-state',
+          )
+          expect(frames).toContainEqual({
+            deviceId: 'dev-A',
+            state: 'offline',
+            relayProblem: 'grant-required',
+          })
+        },
+        { timeout: 5_000 },
+      )
+      // The 401 was the only relay attempt: the frame's field is the producer's
+      // projection of the same latch, not a second dial's side effect.
+      expect(grantRelay.upgrades).toBe(1)
+    } finally {
+      await grantRelay.stop()
+    }
+  }, 20_000)
 
   it('③ab unwraps a bracketed IPv6 literal and refuses an over-long host, like the PATCH path', async () => {
     const index = await import('../../src/index.js')
