@@ -1114,7 +1114,14 @@ export class DeviceStore {
     const merged = structuredClone(devices[index]!)
     const wanted = new Set(hosts.map((host) => host.toLowerCase()))
     const removed = merged.hosts.filter((host) => wanted.has(host.toLowerCase()))
-    if (removed.length > 0 && removed.length === merged.hosts.length) {
+    // A RELAY saves the case: with `relay` present the record still has a path
+    // after its last direct host is forgotten (a relay-only record, #438.2).
+    // Only a record with nothing else to dial is refused.
+    if (
+      removed.length > 0 &&
+      removed.length === merged.hosts.length &&
+      merged.relay === undefined
+    ) {
       throw new LastCandidateHostError(deviceId)
     }
     for (const host of removed) {

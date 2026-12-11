@@ -725,7 +725,7 @@ var DeviceStore = class {
 		const merged = structuredClone(devices[index]);
 		const wanted = new Set(hosts.map((host) => host.toLowerCase()));
 		const removed = merged.hosts.filter((host) => wanted.has(host.toLowerCase()));
-		if (removed.length > 0 && removed.length === merged.hosts.length) throw new LastCandidateHostError(deviceId);
+		if (removed.length > 0 && removed.length === merged.hosts.length && merged.relay === void 0) throw new LastCandidateHostError(deviceId);
 		for (const host of removed) {
 			delete merged.security[host];
 			delete merged.ports[host];
@@ -3154,7 +3154,7 @@ const MESSAGE_TEXT_MAX_CHARS = 32768;
 */
 function relayVerdict(error, relay, socketFailure) {
 	const origin = clipText(relay.origin, 240);
-	if (/\b40[13]\b/.test(socketFailure ?? "")) return {
+	if (/response: 40[13]/.test(socketFailure ?? "")) return {
 		kind: "grant-required",
 		message: `the relay at ${origin} refused the connection (HTTP 401/403): this entry is grant-protected, and this plugin cannot present a Cherry Cloud access grant. Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.`
 	};
@@ -3177,12 +3177,11 @@ function relayReserveMs(hasRelay, dialBudgetMs, connectTimeoutMs) {
 //#endregion
 //#region src/connection.ts
 /**
-* The relay dial's failure, in the pool's currency (#438). A refused UPGRADE
-* (401/403, or the client's own grant error) is named as such: it means the
-* entry is grant-protected, and this plugin never presents a Cherry Cloud
-* grant, so retrying cannot change it. Everything else is reachability.
+* The relay dial's failure, in the pool's currency (#438): the ONE shared
+* verdict's message. A refused UPGRADE means the entry is grant-protected and
+* this plugin never presents a Cherry Cloud grant, so retrying cannot change
+* it; everything else is reachability.
 */
-/** A relay dial's failure, worded by the ONE shared verdict (src/relay.ts). */
 function relayDialFailure(error, relay, socketFailure) {
 	return new Error(relayVerdict(error, relay, socketFailure).message);
 }
@@ -4357,7 +4356,8 @@ var DeviceConnection = class {
 		let lastError = /* @__PURE__ */ new Error(`device ${this.record.deviceId}: all candidate hosts unreachable`);
 		const directDeadline = this.record.relay === void 0 ? Number.POSITIVE_INFINITY : performance.now() + this.#connectTimeoutMs;
 		for (const host of this.#dialOrder()) {
-			if (directDeadline - performance.now() <= 0) {
+			const directRemaining = directDeadline - performance.now();
+			if (directRemaining <= 0) {
 				lastError = /* @__PURE__ */ new Error(`device ${this.record.deviceId}: the direct dial budget was spent`);
 				break;
 			}
@@ -4365,7 +4365,7 @@ var DeviceConnection = class {
 			let link;
 			try {
 				const port = this.record.ports?.[host] ?? this.record.port;
-				link = await this.#dial(host, port, epoch);
+				link = await this.#dial(host, port, epoch, Math.max(1, Math.floor(Math.min(this.#connectTimeoutMs, directRemaining))));
 			} catch (error) {
 				if (error instanceof IdentityMismatchError) throw error;
 				if (error instanceof CancelledError) throw error;
@@ -4437,6 +4437,7 @@ var DeviceConnection = class {
 			security: this.record.security?.[host] ?? "ws"
 		}), this.#wsOptions);
 		const controller = new AbortController();
+		let dead = false;
 		const opened = new Promise((resolve) => ws.once("open", () => resolve()));
 		const failure = new Promise((_, reject) => {
 			const timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`connect to ${host}:${port} timed out`)), timeoutMs);
@@ -4452,8 +4453,14 @@ var DeviceConnection = class {
 			ws.terminate();
 			throw error;
 		}
-		ws.on("close", () => this.#onLinkLost(epoch, "socket closed"));
-		ws.on("error", () => this.#onLinkLost(epoch, "socket error"));
+		ws.on("close", () => {
+			dead = true;
+			this.#onLinkLost(epoch, "socket closed");
+		});
+		ws.on("error", () => {
+			dead = true;
+			this.#onLinkLost(epoch, "socket error");
+		});
 		const stream = new RemoteSocketStream(toRemoteSocket(ws), silentComponentLogger$1.forComponent("device"), "outbound");
 		let channel;
 		try {
@@ -4485,7 +4492,8 @@ var DeviceConnection = class {
 			channel,
 			client,
 			controller,
-			epoch
+			epoch,
+			dead: () => dead
 		};
 	}
 	/**
@@ -4513,7 +4521,11 @@ var DeviceConnection = class {
 		} catch (error) {
 			throw relayDialFailure(error, relay, createSocket.lastFailure());
 		}
-		stream.addEventListener("close", () => this.#onLinkLost(epoch, "relay stream closed"));
+		let dead = false;
+		stream.addEventListener("close", () => {
+			dead = true;
+			this.#onLinkLost(epoch, "relay stream closed");
+		});
 		let channel;
 		try {
 			channel = await this[CHANNEL_SEAM].connectSecureChannel(stream, {
@@ -4544,7 +4556,8 @@ var DeviceConnection = class {
 			channel,
 			client,
 			controller,
-			epoch
+			epoch,
+			dead: () => dead
 		};
 	}
 	/** hello (protocol confirmation) then authenticate (token acquisition). */
@@ -4597,6 +4610,7 @@ var DeviceConnection = class {
 		}
 		this.#startHeartbeat(epoch);
 		this.#scheduleRefresh(epoch);
+		if (link.dead()) throw new Error("the link closed during the handshake");
 		this.#setState("connected");
 		console.info(`[cherry-remote] device ${this.record.deviceId} connected (${digestIdentity(link.channel.remoteIdentity)})`);
 	}
@@ -4648,7 +4662,9 @@ var DeviceConnection = class {
 			const added = mergeAdvertisedEndpoints(this.record, endpoints);
 			if (added > 0) console.info(`[cherry-remote] device ${this.record.deviceId} learned ${added} advertised endpoint(s)`);
 			this.#onAdvertisedEndpoints?.(endpoints);
-		} catch {}
+		} catch (error) {
+			if (isChannelClosedError(error)) throw error;
+		}
 	}
 	/**
 	* authenticate with the stored token; a stale token (TOKEN_EXPIRED /
@@ -15000,7 +15016,7 @@ function parsePatch(body) {
 	}
 	const hosts = body["hosts"];
 	if (hosts !== void 0) {
-		if (!Array.isArray(hosts) || hosts.length === 0) throw new PatchError("hosts must be a non-empty array");
+		if (!Array.isArray(hosts)) throw new PatchError("hosts must be an array");
 		patch.hosts = hosts.map((entry) => {
 			if (typeof entry !== "string") throw new PatchError("hosts entries must be strings");
 			return normalizeHost(entry);
@@ -15954,6 +15970,10 @@ async function patchDevice(req, res, route, deviceId) {
 		patch = parsePatch(await readJsonBody(req));
 	} catch (error) {
 		writeError(res, 400, "invalid-request", error instanceof Error ? error.message : String(error));
+		return;
+	}
+	if (patch.hosts !== void 0 && patch.hosts.length === 0 && existing.relay === void 0) {
+		writeError(res, 400, "invalid-request", "hosts must not be empty: this device has no relay, so it would have nothing to dial");
 		return;
 	}
 	if (existing.hosts.length === 0 && existing.relay !== void 0 && existing.port === 0 && patch.hosts !== void 0 && patch.port === void 0) {

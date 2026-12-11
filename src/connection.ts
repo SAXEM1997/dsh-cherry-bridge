@@ -35,12 +35,11 @@ import { relayVerdict } from './relay.js'
 
 
 /**
- * The relay dial's failure, in the pool's currency (#438). A refused UPGRADE
- * (401/403, or the client's own grant error) is named as such: it means the
- * entry is grant-protected, and this plugin never presents a Cherry Cloud
- * grant, so retrying cannot change it. Everything else is reachability.
+ * The relay dial's failure, in the pool's currency (#438): the ONE shared
+ * verdict's message. A refused UPGRADE means the entry is grant-protected and
+ * this plugin never presents a Cherry Cloud grant, so retrying cannot change
+ * it; everything else is reachability.
  */
-/** A relay dial's failure, worded by the ONE shared verdict (src/relay.ts). */
 function relayDialFailure(error: unknown, relay: RelayEndpoint, socketFailure: string | undefined): Error {
   return new Error(relayVerdict(error, relay, socketFailure).message)
 }
@@ -954,6 +953,18 @@ interface LiveLink {
   client: JsonRpcClient
   controller: AbortController
   epoch: number
+  /**
+   * Whether this link's transport has already closed (#438 round 3).
+   *
+   * `#onLinkLost` deliberately does NOTHING while the state is `connecting`
+   * (there is no connection to lose yet), so a link that dies inside the
+   * handshake leaves no other trace: `#learnEndpoints` swallows its own
+   * failures, and the caller then publishes `connected` on a dead socket, where
+   * every tool pays a request timeout until the first heartbeat. The flag is set
+   * by the SAME listeners, for both transports, and read once, just before that
+   * publish.
+   */
+  dead(): boolean
 }
 
 /** One chunk's ack waiter (issue #306). */
@@ -1862,7 +1873,15 @@ export class DeviceConnection {
         // for an in-memory record assembled without the map — the same `?.`
         // default the scheme gets in #dial (issue #135).
         const port = this.record.ports?.[host] ?? this.record.port
-        link = await this.#dial(host, port, epoch)
+        // The guard above stops a candidate from STARTING on a spent budget;
+        // this clamp stops the LAST one from overrunning it: a dial admitted
+        // with 1 ms left must not run a full connect timeout (#438 round 3).
+        link = await this.#dial(
+          host,
+          port,
+          epoch,
+          Math.max(1, Math.floor(Math.min(this.#connectTimeoutMs, directRemaining))),
+        )
       } catch (error) {
         if (error instanceof IdentityMismatchError) throw error
         // A cancellation is not this ADDRESS's fault, so it neither marks it
@@ -1985,6 +2004,7 @@ export class DeviceConnection {
     )
     const controller = new AbortController()
 
+    let dead = false
     const opened = new Promise<void>((resolve) => ws.once('open', () => resolve()))
     const failure = new Promise<never>((_, reject) => {
       const timer = setTimeout(() => reject(new Error(`connect to ${host}:${port} timed out`)), timeoutMs)
@@ -2018,8 +2038,14 @@ export class DeviceConnection {
     // transition shape: the 1011 close routes through offline → reconnect.
     // Since 2.1.7 an over-budget request is refused per request instead (a
     // structured `RATE_LIMITED`, not a close), so it never reaches this path.
-    ws.on('close', () => this.#onLinkLost(epoch, 'socket closed'))
-    ws.on('error', () => this.#onLinkLost(epoch, 'socket error'))
+    ws.on('close', () => {
+      dead = true
+      this.#onLinkLost(epoch, 'socket closed')
+    })
+    ws.on('error', () => {
+      dead = true
+      this.#onLinkLost(epoch, 'socket error')
+    })
 
     const stream = new RemoteSocketStream(toRemoteSocket(ws), silentComponentLogger.forComponent('device'), 'outbound')
     let channel: SecureChannel
@@ -2057,6 +2083,7 @@ export class DeviceConnection {
       client,
       controller,
       epoch,
+      dead: () => dead,
     }
   }
 
@@ -2093,7 +2120,11 @@ export class DeviceConnection {
     // link needs the same: without them a dead relay is noticed only by the next
     // request or the heartbeat, so the pool would sit "online" for up to a full
     // silence window and a tool would pay its timeout before the verdict.
-    stream.addEventListener('close', () => this.#onLinkLost(epoch, 'relay stream closed'))
+    let dead = false
+    stream.addEventListener('close', () => {
+      dead = true
+      this.#onLinkLost(epoch, 'relay stream closed')
+    })
 
     let channel: SecureChannel
     try {
@@ -2130,6 +2161,7 @@ export class DeviceConnection {
       client,
       controller,
       epoch,
+      dead: () => dead,
     }
   }
 
@@ -2240,6 +2272,10 @@ export class DeviceConnection {
     }
     this.#startHeartbeat(epoch)
     this.#scheduleRefresh(epoch)
+    // A transport that closed inside the handshake must not be published as a
+    // live device (#438 round 3): `#onLinkLost` is a no-op while connecting, and
+    // `#learnEndpoints` swallows its own failures, so nothing else would notice.
+    if (link.dead()) throw new Error('the link closed during the handshake')
     this.#setState('connected')
     // The raw pinned identity is a credential-shaped value; the info log
     // carries its 12-hex digest instead, matching the diagnostics policy
@@ -2312,13 +2348,16 @@ export class DeviceConnection {
         )
       }
       this.#onAdvertisedEndpoints?.(endpoints)
-    } catch {
-      // Silent by contract. The failure modes are all "this desktop does not
-      // want to tell us today" (or "this archive cannot take it"), and a log
-      // line per reconnect would be noise on a device that is otherwise
-      // perfectly healthy. One bounded line cannot be produced here anyway: the
-      // cause may be the peer's own answer text, which src/AGENTS.md clips at
-      // the render site — and this line would have to run on every connect.
+    } catch (error) {
+      // Silent by contract — with ONE exception. The failure modes are mostly
+      // "this desktop does not want to tell us today" (or "this archive cannot
+      // take it"), and a line per reconnect would be noise. But a CHANNEL that
+      // died inside this window is not the peer declining: it is the link the
+      // caller is about to publish as `connected` (#438 round 3). Swallowing it
+      // announces a live device on a dead socket, and every tool then pays a
+      // request timeout until the first heartbeat. Rethrow it; the rest stays
+      // silent.
+      if (isChannelClosedError(error)) throw error
     }
   }
 

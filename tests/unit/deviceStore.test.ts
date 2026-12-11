@@ -1063,6 +1063,31 @@ describe('DeviceStore.forgetEndpoints / rememberEndpoints (issue #185)', () => {
     expect(store.list()[0]?.forgottenHosts).toBeUndefined()
   })
 
+  it('⑲c2 a record WITH a relay may forget its last host: the relay is still a path', async () => {
+    const file = await makeStoreFile()
+    const store = new DeviceStore(file)
+    // The refusal above is about a record with NOTHING to dial. A relay-only
+    // record still has a path, so emptying its direct list is a legal edit --
+    // and the only way to reach that state from a device that was paired over
+    // LAN (#438 round 3).
+    store.upsert(
+      makeRecord({
+        hosts: ['10.0.0.5'],
+        security: { '10.0.0.5': 'ws' },
+        ports: { '10.0.0.5': 1111 },
+        relay: { origin: 'https://relay.example.com', targetId: 'ab'.repeat(32) },
+      }),
+    )
+
+    expect(store.forgetEndpoints('dev-alpha', ['10.0.0.5'])).toEqual({
+      removed: ['10.0.0.5'],
+      marked: ['10.0.0.5'],
+    })
+    const record = store.list()[0]!
+    expect(record.hosts).toEqual([])
+    expect(record.relay).toEqual({ origin: 'https://relay.example.com', targetId: 'ab'.repeat(32) })
+  })
+
   it('⑲d matches the host case-INSENSITIVELY, removes the archive spelling and marks the host that was dialed', async () => {
     const file = await makeStoreFile()
     const store = new DeviceStore(file)
