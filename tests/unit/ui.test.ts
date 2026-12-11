@@ -1158,6 +1158,38 @@ describe('device card forgotten addresses', () => {
     expect(screen.getAllByRole('button', { name: forgetLabel })).toHaveLength(1)
   })
 
+  it('⑳a shows the relay origin only when the record carries one', async () => {
+    const relayLabel = '中继'
+    await renderRecord(base)
+    // Absence is honest: a record without a relay must not grow an empty row.
+    expect(screen.queryByText(relayLabel)).toBeNull()
+
+    cleanup()
+    await renderRecord({
+      ...base,
+      relay: { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) },
+    })
+    expect(screen.getByText(relayLabel)).toBeTruthy()
+    expect(screen.getByText('https://relay.corp.example')).toBeTruthy()
+    // A record WITH hosts is not relay-only, so the warning stays away.
+    expect(screen.queryByText('该设备没有直接地址，只通过中继连接。')).toBeNull()
+  })
+
+  it('⑳b a relay-only record says it has no direct address, instead of showing an empty host list', async () => {
+    await renderRecord({
+      ...base,
+      hosts: [],
+      ports: {},
+      port: 0,
+      relay: { origin: 'https://relay.corp.example', targetId: 'cd'.repeat(32) },
+    })
+
+    // Without the hint the card reads as a broken archive: an empty address
+    // list and no explanation of how the device is reached at all.
+    expect(screen.getByText('该设备没有直接地址，只通过中继连接。')).toBeTruthy()
+    expect(screen.getByText('https://relay.corp.example')).toBeTruthy()
+  })
+
   it('#204h forgetting one address POSTs that host and renders the server record back', async () => {
     // The response's PORT deliberately differs from the record on screen: a
     // card that synthesised its own update (filter the host, append the mark)

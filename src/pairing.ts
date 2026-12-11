@@ -4,7 +4,10 @@ import { connectSecureChannel, RemoteSocketStream } from '@cherrystudio/remote-t
 import type { ChannelOptions, SecureChannel } from '@cherrystudio/remote-transport'
 import { peerIdFromString } from '@libp2p/peer-id'
 import type { z } from 'zod'
+import { connectRelayStream, RelayAccessGrantError } from '@cherrystudio/relay-client'
 import { directEndpointUrl, pairingQrSchema } from '@cherrystudio/remote-protocol'
+import type { RelayEndpoint } from '@cherrystudio/remote-protocol'
+import { relaySocketFactory } from './rpc/relaySocket.js'
 import type { WsDialOptions } from './connection.js'
 import type { DeviceRecord } from './deviceStore.js'
 import type { DeviceStore } from './deviceStore.js'
@@ -24,7 +27,8 @@ import { boundedJoin, clipText } from './text.js'
 
 export type PairingErrorKind =
   | 'invalid-payload'
-  | 'relay-only'
+  | 'relay-grant-required'
+  | 'relay-unreachable'
   | 'rejected'
   | 'expired'
   | 'unreachable'
@@ -183,6 +187,12 @@ interface PairCandidate {
 interface PairingPayload {
   /** Ordered dial candidates — every entry is attempted before `unreachable`. */
   candidates: PairCandidate[]
+  /**
+   * The desktop's relay endpoint (v4 only): the FALLBACK dial when every direct
+   * candidate fails, and the ONLY dial for `endpoints: []` (#438). Absent on
+   * v2/v3 payloads.
+   */
+  relay?: RelayEndpoint
   invitationId: string
   invitationSecret: string
   desktopIdentity: string
@@ -199,26 +209,6 @@ class PayloadError extends PairingError {
   }
 }
 
-/**
- * A VALID v4 invitation whose only connection path is Cherry Relay.
- *
- * This is NOT `invalid-payload`: the payload is well-formed (the schema's own
- * refine accepts exactly this shape — `endpoints: []` plus a `relay`). It is
- * this build that cannot use it, so the verdict names the limitation and the
- * remedy instead of sending the caller looking for a malformed QR. Raised
- * before any socket, so the invitation is never spent (issue #437; dialing the
- * relay is #438).
- */
-class RelayOnlyError extends PairingError {
-  constructor() {
-    super(
-      'relay-only',
-      'this pairing invitation is reachable only through Cherry Relay (no direct ' +
-        'endpoint). This version cannot dial a relay — enable LAN/VPN access on the ' +
-        'desktop, or pair from a build that supports Cherry Relay.',
-    )
-  }
-}
 
 function invalid(message: string): never {
   throw new PayloadError(message)
@@ -371,16 +361,9 @@ function parsePayload(payload: string): PairingPayload {
     invalid('payload field "desktopIdentity" is not a peer id')
   }
 
-  // A v4 invitation may carry NO direct endpoint and only a relay address
-  // (2.2.8 with Relay on and LAN/VPN off). The payload is VALID; this build
-  // has nothing to dial, so the verdict names the real cause and is raised
-  // only AFTER every field check — a malformed payload stays
-  // `invalid-payload` whichever connection path it carries, and no socket is
-  // opened either way (issue #437).
-  if (qr.v === 4 && qr.endpoints.length === 0) throw new RelayOnlyError()
-
   return {
     candidates,
+    relay: qr.v === 4 ? (qr.relay ?? undefined) : undefined,
     invitationId: qr.invitationId,
     invitationSecret: qr.invitationSecret,
     desktopIdentity: qr.desktopIdentity,
@@ -463,7 +446,12 @@ interface TempChannel {
   client: JsonRpcClient
   channel: SecureChannel
   controller: AbortController
-  ws: WebSocket
+  /**
+   * Tears down the TRANSPORT (a `ws` socket or a relay MessageStream). A
+   * callback rather than a socket field: the relay path (#438) has no WebSocket
+   * of its own, and every teardown site must keep working for both.
+   */
+  close(): void
 }
 
 function sleep(ms: number): Promise<void> {
@@ -648,7 +636,14 @@ async function dial(
       connecting,
       timedOut.finally(() => controller.abort(new Error('pairing connect timed out'))),
     ])
-    return { client: new JsonRpcClient(channel), channel, controller, ws }
+    return {
+      client: new JsonRpcClient(channel),
+      channel,
+      controller,
+      close: () => {
+        ws.close()
+      },
+    }
   } catch (error) {
     controller.abort(error instanceof Error ? error : new Error(String(error)))
     ws.terminate()
@@ -658,16 +653,127 @@ async function dial(
   }
 }
 
+/**
+ * One RELAY dial (issue #438): rendezvous through the desktop's relay endpoint,
+ * then run the SAME Noise channel the direct path runs, so everything above
+ * (claim, poll, persist) is transport-blind.
+ *
+ * The failure vocabulary is this side's, not the relay client's:
+ * - the upgrade was REFUSED (401/403, or the client's own grant error) ⇒
+ *   `relay-grant-required`. A grant-protected entry is exactly the official
+ *   relay, and we have no Cherry Cloud credential to send it, so retrying is
+ *   pointless and the remedy is "self-host a relay, or pair from the official
+ *   app".
+ * - anything else (DNS, TLS, a dead listener, a rendezvous timeout) ⇒
+ *   `relay-unreachable`, naming the origin so the operator can check it.
+ *
+ * The 401 is read off the SOCKET the factory built, because the relay client
+ * only maps a refused upgrade to its grant error when it had a grant to send —
+ * and we never send one.
+ */
+async function dialRelay(
+  relay: RelayEndpoint,
+  identity: Uint8Array,
+  desktopIdentity: string,
+  protocolVersions: readonly number[],
+  timeoutMs: number,
+  wsOptions: PairWithPayloadOptions['wsOptions'],
+): Promise<TempChannel> {
+  const createSocket = relaySocketFactory(wsOptions ?? {})
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`timeout: relay ${relay.origin} timed out`)),
+      timeoutMs,
+    )
+  })
+
+  try {
+    const connecting = (async (): Promise<SecureChannel> => {
+      const stream = await connectRelayStream(relay.targetId, {
+        origin: relay.origin,
+        createSocket,
+        log: silentComponentLogger.forComponent('relay'),
+        signal: controller.signal,
+        timeoutMs,
+      })
+      try {
+        return await connectSecureChannel(stream, {
+          identity,
+          logger: silentComponentLogger,
+          protocolVersions: [...protocolVersions],
+          signal: controller.signal,
+          remoteIdentity: desktopIdentity,
+        })
+      } catch (error) {
+        void stream.close().catch(noop)
+        throw channelFailure(error instanceof Error ? error : new Error(String(error)))
+      }
+    })()
+
+    const channel = await Promise.race([
+      connecting,
+      timedOut.finally(() => controller.abort(new Error('pairing relay connect timed out'))),
+    ])
+    return {
+      client: new JsonRpcClient(channel),
+      channel,
+      controller,
+      close: () => {
+        void channel.close().catch(noop)
+      },
+    }
+  } catch (error) {
+    controller.abort(error instanceof Error ? error : new Error(String(error)))
+    throw relayFailure(error, relay, createSocket.lastFailure())
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * The relay dial's verdict. A refused UPGRADE is the grant arm: the relay
+ * answered, and its answer was "not without a credential". Everything else is
+ * reachability. A channel failure AFTER `ready` keeps its `channel:` label —
+ * the relay worked and the peer's identity/offer is what failed, which the
+ * claim walk reports like any other candidate.
+ */
+function relayFailure(error: unknown, relay: RelayEndpoint, socketFailure: string | undefined): Error {
+  const message = error instanceof Error ? error.message : String(error)
+  if (
+    error instanceof RelayAccessGrantError ||
+    /\b40[13]\b/.test(socketFailure ?? '') ||
+    /\b40[13]\b/.test(message)
+  ) {
+    return new PairingError(
+      'relay-grant-required',
+      `the relay at ${relay.origin} refused the connection (HTTP 401/403): this entry is ` +
+        'grant-protected, and this plugin cannot present a Cherry Cloud access grant. ' +
+        'Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.',
+    )
+  }
+  if (message.startsWith('channel:')) return error instanceof Error ? error : new Error(message)
+  return new PairingError('relay-unreachable', `relay ${relay.origin} unreachable: ${message}`)
+}
+
 /** Destroys a temporary channel: client, Noise channel, socket, abort signal. */
 function destroy(temp: TempChannel): void {
   temp.client.dispose()
   void temp.channel.close().catch(noop)
   try {
-    temp.ws.close()
+    temp.close()
   } catch {
     // Already closed.
   }
   temp.controller.abort()
+}
+
+/** One dial attempt in the pairing walk: a direct candidate or the relay fallback. */
+interface DialTarget {
+  /** Rendered into a failure segment; the operator-facing identity of this path. */
+  label: string
+  dial(timeoutMs: number): Promise<TempChannel>
 }
 
 interface ClaimResult {
@@ -737,9 +843,14 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
   // code, or any token (those are exactly what the sanitization contract
   // forbids), and never an unbounded join of 32 maximum-length hosts.
   const report = (stage: string): void => {
-    console.info(
-      `[cherry-remote] pairing stage ${stage} (hosts: ${stageHosts(payload.candidates.map((candidate) => candidate.host))})`,
-    )
+    // A relay-only invitation has no host list; naming the relay origin keeps
+    // the progress line from reading `(hosts: )`. The origin is peer-supplied,
+    // so it is bounded exactly like a host list.
+    const where =
+      payload.candidates.length > 0
+        ? stageHosts(payload.candidates.map((candidate) => candidate.host))
+        : `relay ${clipText(payload.relay?.origin ?? '', STAGE_HOSTS_CHARS)}`
+    console.info(`[cherry-remote] pairing stage ${stage} (hosts: ${where})`)
     onStatus(stage)
   }
   report('validate')
@@ -769,10 +880,37 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
   report('connect')
 
   const failures: string[] = []
+  // Dial order: every direct candidate first, the relay LAST (#438). A relay
+  // path pays an extra hop, so a reachable LAN address must never be preceded
+  // by it; a relay-only invitation has an empty candidate list and reaches the
+  // relay first by construction.
+  const targets: DialTarget[] = [
+    ...payload.candidates.map((candidate) => ({
+      label: `${candidate.host}:${candidate.port}`,
+      dial: (timeoutMs: number) =>
+        dial(candidate, opts.identity, payload.desktopIdentity, offered, timeoutMs, opts.wsOptions),
+    })),
+    ...(payload.relay
+      ? [
+          {
+            label: `relay:${payload.relay.origin}`,
+            dial: (timeoutMs: number) =>
+              dialRelay(
+                payload.relay!,
+                opts.identity,
+                payload.desktopIdentity,
+                offered,
+                timeoutMs,
+                opts.wsOptions,
+              ),
+          },
+        ]
+      : []),
+  ]
   // The approved record, set by the winner and written ONCE after the loop.
   let approved: DeviceRecord | undefined
-  for (const candidate of payload.candidates) {
-    const label = `${candidate.host}:${candidate.port}`
+  for (const target of targets) {
+    const { label } = target
     const remaining = dialDeadline - performance.now()
     if (remaining <= 0) {
       failures.push(
@@ -785,22 +923,19 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
     }
     let temp: TempChannel
     try {
-      temp = await dial(
-        candidate,
-        opts.identity,
-        payload.desktopIdentity,
-        offered,
-        // Clamped so the last attempt cannot OVERSHOOT the budget: a dial must
-        // never outlive the deadline it was started under.
-        Math.min(connectTimeoutMs, remaining),
-        opts.wsOptions,
-      )
+      // Clamped so the last attempt cannot OVERSHOOT the budget: a dial must
+      // never outlive the deadline it was started under.
+      temp = await target.dial(Math.min(connectTimeoutMs, remaining))
     } catch (error) {
+      // A relay verdict IS about the connection path, not about this address:
+      // it carries its own kind (grant-required / unreachable) and must reach
+      // the caller instead of dissolving into the generic walk.
+      if (error instanceof PairingError) throw error
       failures.push(failureSegment(label, error instanceof Error ? error.message : String(error)))
       continue
     }
     try {
-      approved = await claimAndAwait(temp.client, payload, offered, opts, report, candidate)
+      approved = await claimAndAwait(temp.client, payload, offered, opts, report)
       destroy(temp)
       // Settled: stop walking. The ARCHIVE WRITE is deliberately outside this
       // per-candidate catch (below) — see the fall-through comment.
@@ -827,7 +962,7 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
   if (approved === undefined) {
     throw new PairingError(
       'unreachable',
-      `no candidate address could complete pairing (${failures.join('; ')})`,
+      `no connection path could complete pairing (${failures.join('; ')})`,
     )
   }
 
@@ -853,7 +988,6 @@ async function claimAndAwait(
   protocolVersions: readonly number[],
   opts: PairWithPayloadOptions,
   onStatus: (stage: string) => void,
-  candidate: PairCandidate,
 ): Promise<DeviceRecord> {
   const deviceName = (opts.name ?? hostname()).slice(0, DEVICE_NAME_MAX)
 
@@ -919,7 +1053,7 @@ async function claimAndAwait(
       )
     }
     if (result.status === 'approved') {
-      return recordFrom(payload, result, deviceName, candidate)
+      return recordFrom(payload, result, deviceName)
     }
     // `pending`: the user has not acted yet. The local deadline is race
     // protection for a peer that never reaches a terminal state; the normal
@@ -960,7 +1094,6 @@ function recordFrom(
   payload: PairingPayload,
   approved: Extract<GetResult, { status: 'approved' }>,
   deviceName: string,
-  winner: PairCandidate,
 ): DeviceRecord {
   const grants = (approved.authorization?.grants ?? [])
     .map((grant) => grant.domain)
@@ -988,13 +1121,21 @@ function recordFrom(
     )
   }
 
+  const winner = payload.candidates[0]
   return {
     schemaVersion: 4,
+    // The invitation's relay is the device's fallback from the first connect on
+    // (#438) — including a LAN-paired v4 that also carries one. `learnRelay`
+    // keeps it fresh afterwards.
+    ...(payload.relay ? { relay: payload.relay } : {}),
     deviceId: approved.deviceId,
     displayName: deviceName,
     hosts: payload.candidates.map((candidate) => candidate.host),
-    // The winner's port, and the record-level fallback (issue #135).
-    port: winner.port,
+    // The record-level fallback (issue #135). A relay-only invitation has NO
+    // direct address, so the port is 0 — the archive's explicit "no dial port",
+    // accepted by `assertValidRecord` only while `hosts` is empty and a `relay`
+    // exists (the first host a PATCH adds carries its own port).
+    port: winner?.port ?? 0,
     // One scheme and one port per host, from the very candidates the walk
     // dialed: both maps and `hosts` come from the same list, so they cannot
     // disagree.

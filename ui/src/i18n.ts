@@ -87,6 +87,8 @@ const zh: Dict = {
   'device.field.hosts': '主机地址',
   'device.hosts.hint': '多个候选地址用逗号分隔（整体替换）',
   'device.field.ports': '每地址端口',
+  'device.field.relay': '中继',
+  'device.relay.only': '该设备没有直接地址，只通过中继连接。',
   'device.ports.hint': '部分候选地址的端口与上方的端口不同；在「地址维护」里改动端口会把所有候选地址改为同一端口。',
   'device.ports.current': '当前端口映射：',
   'device.port.hint': '保持当前值会保留各地址自己的端口；改成新值会把所有候选地址重指到该端口。',
@@ -396,6 +398,8 @@ const en: Dict = {
   'device.field.hosts': 'Host addresses',
   'device.hosts.hint': 'Separate candidate addresses with commas (the whole list is replaced)',
   'device.field.ports': 'Ports per address',
+  'device.field.relay': 'Relay',
+  'device.relay.only': 'This device has no direct address; it is reached only through the relay.',
   'device.ports.hint':
     'Some candidate addresses dial a different port than the one above; changing the port in address maintenance moves every candidate address to that one port.',
   'device.ports.current': 'Current port map:',

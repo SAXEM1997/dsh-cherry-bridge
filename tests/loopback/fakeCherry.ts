@@ -81,6 +81,12 @@ export interface FakeEndpointsOptions {
   /** Endpoints the peer advertises (default: none, i.e. an empty answer). */
   endpoints?: Array<{ host: string; port: number; security?: 'ws' | 'wss' }>
   /**
+   * The `relay` half of the answer (issue #438). Undefined OMITS the key — the
+   * pre-2.2.7 shape every older test relies on; `null` is the real desktop's
+   * "listener not ready" value, which must not erase a stored relay.
+   */
+  relay?: { origin: string; targetId: string } | null
+  /**
    * Override the `desktopIdentity` in the answer (default: this peer's own).
    * A different value models the one thing the client must never act on — an
    * answer that does not name the desktop it is pinned to.
@@ -3207,6 +3213,7 @@ export class FakeCherry {
         port: endpoint.port,
         security: endpoint.security ?? 'ws',
       })),
+      ...(options.relay === undefined ? {} : { relay: options.relay }),
     }
   }
 

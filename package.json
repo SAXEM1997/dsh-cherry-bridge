@@ -66,6 +66,7 @@
     "prepublishOnly": "npm run typecheck && npm test && npm run build && npm run build:client && npm pack --dry-run"
   },
   "dependencies": {
+    "@cherrystudio/relay-client": "0.1.0",
     "@cherrystudio/remote-protocol": "0.13.0",
     "@cherrystudio/remote-transport": "0.3.0",
     "@libp2p/peer-id": "6.0.15",

@@ -38,6 +38,12 @@ export interface DeviceSummary {
   enabled: boolean
   hosts: string[]
   port: number
+  /**
+   * The relay this device falls back to (#438), when it has one — the only path
+   * for a device whose `hosts` is empty. Absent on a record stored before the
+   * field existed.
+   */
+  relay?: { origin: string; targetId: string }
   ports: Record<string, number>
   /**
    * The addresses the operator has FORGOTTEN (issues #185/#204): not dialed, and

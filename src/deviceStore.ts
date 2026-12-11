@@ -11,7 +11,8 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname } from 'node:path'
-import type { DirectEndpoint } from '@cherrystudio/remote-protocol'
+import { relayEndpointSchema } from '@cherrystudio/remote-protocol'
+import type { DirectEndpoint, RelayEndpoint } from '@cherrystudio/remote-protocol'
 
 /**
  * Crash-durable, corruption-safe archive of paired Cherry Studio desktop
@@ -91,6 +92,20 @@ export interface DeviceRecord {
    * no migration.
    */
   forgottenHosts?: string[]
+  /**
+   * The desktop's Cherry Relay address (issue #438): `{origin, targetId}`, the
+   * fallback path when no direct candidate answers, and the ONLY path for a
+   * device that was paired through relay (`endpoints: []`).
+   *
+   * OPTIONAL and versionless, for the same reasons as `forgottenHosts`: absence
+   * is the total default ("no relay"), no invariant depends on the key, and an
+   * older build ignores it instead of refusing the archive. CLEARING IT IS NOT a
+   * mirror of the peer: a desktop publishes `relay: null` while its listener is
+   * not ready, so only a non-null advertisement updates this field
+   * (`learnRelay`) — a fallback that blinks out would strip the last path to a
+   * relay-only device.
+   */
+  relay?: RelayEndpoint
   desktopIdentity: string
   grants: 'agent'[]
   /** Paired with `tokenExpiresAt`: present together or absent together. */
@@ -355,17 +370,26 @@ function assertValidRecord(disk: DeviceRecordOnDisk): DeviceRecord {
   // record with a valid `ports` map but a junk `port` would otherwise make that
   // PATCH 400 (naming a field absent from its body). The message names the
   // field, never the value. Before this it was the one unchecked record number.
+  // 0 is the RELAY-ONLY record's explicit "no direct dial port" (#438): a device
+  // paired through Cherry Relay has no host to carry a port, and a PATCH that
+  // adds the first host brings its own. Every other record needs a real port,
+  // because the value is also the fallback a new host's entry derives from.
+  const relayOnly = disk.hosts.length === 0 && disk.relay !== undefined
   if (
     typeof disk.port !== 'number' ||
     !Number.isInteger(disk.port) ||
-    disk.port < 1 ||
-    disk.port > 65_535
+    disk.port < 0 ||
+    disk.port > 65_535 ||
+    (disk.port === 0 && !relayOnly)
   ) {
-    throw new Error('device archive entry field port must be an integer in 1..65535')
+    throw new Error(
+      'device archive entry field port must be an integer in 1..65535 (0 only for a relay-only record)',
+    )
   }
   assertValidSecurity(disk.hosts, disk.security)
   assertValidPorts(disk.hosts, disk.ports)
   assertValidForgotten(disk.hosts, disk.forgottenHosts)
+  assertValidRelay(disk.relay)
 
   // accessToken / tokenExpiresAt live and die together.
   const hasToken = disk.accessToken !== undefined
@@ -484,6 +508,44 @@ function assertValidForgotten(hosts: string[], forgotten: unknown): void {
     }
     seen.add(key)
   }
+}
+
+/**
+ * `relay` is judged by the PIN's own schema (issue #438), never by a local
+ * re-implementation: the two official origins and the 64-hex `targetId` rule
+ * are part of the protocol, and a second copy would drift silently. A failure
+ * names the FIELD, not the value — an origin can embed a host an operator
+ * considers sensitive.
+ */
+function assertValidRelay(relay: unknown): void {
+  if (relay === undefined) return
+  if (!relayEndpointSchema.safeParse(relay).success) {
+    throw new Error(
+      'device archive entry field relay must be a canonical HTTPS origin and a 64-hex targetId',
+    )
+  }
+}
+
+/**
+ * Merge ONE advertised relay endpoint into a record (issue #438), the relay's
+ * sibling of {@link mergeAdvertisedEndpoints}. Returns whether anything
+ * changed; a `null`/absent advertisement writes nothing (a desktop publishes
+ * `relay: null` whenever its listener is not ready, so an absent value is not a
+ * decision to forget — see {@link DeviceRecord.relay}).
+ */
+export function mergeAdvertisedRelay(
+  record: DeviceRecord,
+  relay: RelayEndpoint | null | undefined,
+): boolean {
+  if (!relay) return false
+  if (
+    record.relay?.origin === relay.origin &&
+    record.relay?.targetId === relay.targetId
+  ) {
+    return false
+  }
+  record.relay = { origin: relay.origin, targetId: relay.targetId }
+  return true
 }
 
 /**
@@ -990,6 +1052,30 @@ export class DeviceStore {
     next[index] = merged
     this.#persist(next)
     return added
+  }
+
+  /**
+   * Learn the desktop's relay endpoint (issue #438) — the relay's sibling of
+   * {@link learnEndpoints}, with the same pin guard: a mismatched
+   * `desktopIdentity` means the record was re-paired, and the relay belongs to
+   * the OLD desktop. A `null` advertisement is NOT a change (see
+   * {@link DeviceRecord.relay}). Returns whether the archive was written.
+   */
+  learnRelay(
+    deviceId: string,
+    relay: RelayEndpoint | null | undefined,
+    desktopIdentity: string,
+  ): boolean {
+    const devices = this.#load()
+    const index = devices.findIndex((record) => record.deviceId === deviceId)
+    if (index < 0) return false
+    if (devices[index]!.desktopIdentity !== desktopIdentity) return false
+    const merged = structuredClone(devices[index]!)
+    if (!mergeAdvertisedRelay(merged, relay)) return false
+    const next = [...devices]
+    next[index] = merged
+    this.#persist(next)
+    return true
   }
 
   /**

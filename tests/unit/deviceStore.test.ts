@@ -1224,6 +1224,74 @@ describe('DeviceStore.forgetEndpoints / rememberEndpoints (issue #185)', () => {
     expect(store.rememberEndpoints('dev-alpha', ['10.0.0.5'])).toEqual({ restored: [] })
     expect(fs.fsyncSync).not.toHaveBeenCalled()
   })
+
+  it('⑳a a relay endpoint round-trips, and a record without one stays valid (optional, versionless)', async () => {
+    const file = await makeStoreFile()
+    const store = new DeviceStore(file)
+    const relay = { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) }
+    store.upsert(makeRecord({ relay }))
+
+    // A SECOND read of the archive: the field is persisted, not the handle's.
+    const reread = new DeviceStore(file)
+    expect(reread.list()[0]?.relay).toEqual(relay)
+    expect(reread.quarantined).toBe(false)
+    // Absence is the total default — a v4 archive written before #438 must load
+    // without a migration, exactly like `forgottenHosts`.
+    expect(new DeviceStore(file).list()[0]?.relay).toEqual(relay)
+  })
+
+  it('⑳b a relay that is not a canonical HTTPS origin refuses the whole archive', async () => {
+    const file = await makeStoreFile()
+    await writeArchive(file, [
+      makeRecord({
+        relay: { origin: 'http://relay.example.com', targetId: 'ab'.repeat(32) },
+      }),
+    ])
+
+    // Same strictness as the security/ports maps: this is OUR output, so a
+    // hand edit is refused by name rather than dialed at an unencrypted origin.
+    expect(() => new DeviceStore(file).list()).toThrow(/relay/)
+  })
+
+  it('⑳c learnRelay writes on a CHANGE, never on an equal value, and never across a re-pair', async () => {
+    const file = await makeStoreFile()
+    const store = new DeviceStore(file)
+    store.upsert(makeRecord())
+    const relay = { origin: 'https://relay.corp.example', targetId: 'cd'.repeat(32) }
+    vi.mocked(fs.fsyncSync).mockClear()
+
+    expect(store.learnRelay('dev-alpha', relay, 'desktop-identity-alpha')).toBe(true)
+    expect(store.list()[0]?.relay).toEqual(relay)
+    expect(fs.fsyncSync).toHaveBeenCalledTimes(1)
+
+    // Same advertisement: nothing to write, so an ordinary reconnect costs no
+    // archive write (the same rule `learnEndpoints` follows).
+    vi.mocked(fs.fsyncSync).mockClear()
+    expect(store.learnRelay('dev-alpha', relay, 'desktop-identity-alpha')).toBe(false)
+    expect(fs.fsyncSync).not.toHaveBeenCalled()
+
+    // A pin that no longer matches means the record was re-paired: the relay
+    // belongs to the OLD desktop and must not be learned into the new one.
+    expect(store.learnRelay('dev-alpha', { origin: 'https://x.example', targetId: 'ef'.repeat(32) }, 'other-pin')).toBe(false)
+    // An unknown device is a no-op, like the other writers.
+    expect(store.learnRelay('dev-vanished', relay, 'desktop-identity-alpha')).toBe(false)
+    expect(store.list()[0]?.relay).toEqual(relay)
+  })
+
+  it('⑳d a null advertisement does NOT erase a stored relay (a fallback is not a mirror)', async () => {
+    const file = await makeStoreFile()
+    const store = new DeviceStore(file)
+    const relay = { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) }
+    store.upsert(makeRecord({ relay }))
+    vi.mocked(fs.fsyncSync).mockClear()
+
+    // The desktop publishes `relay: null` whenever its listener is not ready —
+    // a startup window, not a decision. Erasing here would strip the only path
+    // to a relay-only device until its next advertisement.
+    expect(store.learnRelay('dev-alpha', null, 'desktop-identity-alpha')).toBe(false)
+    expect(store.list()[0]?.relay).toEqual(relay)
+    expect(fs.fsyncSync).not.toHaveBeenCalled()
+  })
 })
 
 describe('DeviceStore corruption handling', () => {

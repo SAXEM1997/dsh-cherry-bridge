@@ -937,10 +937,40 @@ describe('⑤ the pinned protocol versions', () => {
     expect(violations).toEqual([])
   })
 
+  it('pins the relay client and its own wire package exactly (issue #438)', () => {
+    // The relay client is the official one; its frame/rendezvous contract is
+    // `@cherrystudio/relay-protocol@0.1.0`, which it pins itself. We pin the
+    // client exactly for the same reason as the protocol packages: a drift
+    // changes wire behaviour, and the 401 verdict that distinguishes an
+    // official entry depends on the exact upgrade behaviour.
+    const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+    }
+    const declared = manifest.dependencies?.['@cherrystudio/relay-client']
+    expect(declared).toBe('0.1.0')
+    expect(declared!.startsWith('^')).toBe(false)
+    expect(declared!.startsWith('~')).toBe(false)
+    expect(declared).toMatch(/^\d+\.\d+\.\d+$/)
+
+    const lock = JSON.parse(readFileSync(join(repoRoot, 'package-lock.json'), 'utf8')) as {
+      packages?: Record<string, { dependencies?: Record<string, string> }>
+    }
+    expect(lock.packages?.['']?.dependencies?.['@cherrystudio/relay-client']).toBe('0.1.0')
+
+    const installed = JSON.parse(
+      readFileSync(join(repoRoot, 'node_modules', '@cherrystudio', 'relay-client', 'package.json'), 'utf8'),
+    ) as { version: string; dependencies?: Record<string, string> }
+    expect(installed.version).toBe('0.1.0')
+    // The client's OWN wire pin: a relay client built against another framing
+    // version would talk to a server we cannot test against.
+    expect(installed.dependencies?.['@cherrystudio/relay-protocol']).toBe('0.1.0')
+  })
+
   it('the INSTALLED packages really are those versions (the pin is not aspirational)', async () => {
     for (const [name, version] of [
       ['@cherrystudio/remote-protocol', '0.13.0'],
       ['@cherrystudio/remote-transport', '0.3.0'],
+      ['@cherrystudio/relay-client', '0.1.0'],
     ] as const) {
       const manifest = JSON.parse(
         readFileSync(join(repoRoot, 'node_modules', name, 'package.json'), 'utf8'),
@@ -2453,7 +2483,7 @@ describe('③w the assembly forwards wsTls to BOTH dial sites (issue #133)', () 
         'pairing-progress',
         (frame) => frame.stage === 'unreachable',
       )
-      expect(verdict.detail).toContain('no candidate address')
+      expect(verdict.detail).toContain('no connection path')
       // The terminal frame is published only AFTER the run has ended, so the
       // archive verdict read here cannot race a later write.
       expect(new DeviceStore(join(dir, 'devices.json')).list()).toEqual([])

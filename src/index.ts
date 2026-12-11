@@ -580,6 +580,12 @@ function connectionFor(deviceId: string): DeviceConnection {
       // receive an address learned from the previous pairing.
       state.store.learnEndpoints(deviceId, endpoints, record.desktopIdentity)
     },
+    // The relay's write-back (#438) rides the SAME rule: the pin the answer was
+    // validated against, and a store writer that never clears on a null
+    // advertisement.
+    onAdvertisedRelay: (relay) => {
+      state.store.learnRelay(deviceId, relay, record.desktopIdentity)
+    },
   })
   state.connectionsBuilt += 1
   connection.onState((deviceState: DeviceState) => {

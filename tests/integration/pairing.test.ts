@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer as createHttpsServer } from 'node:https'
+import type { Server as HttpsServer } from 'node:https'
 import { createServer } from 'node:net'
+import { fileURLToPath } from 'node:url'
 import type { AddressInfo, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +16,7 @@ import type { WsDialOptions } from '../../src/connection.js'
 import { pairWithPayload } from '../../src/pairing.js'
 import type { PairingError } from '../../src/pairing.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
+import { startFakeRelay } from '../loopback/fakeRelay.js'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
 import { makeDualPeer, insecureTlsOptions, type DualPeer } from '../helpers/tls/dualPeer.js'
 
@@ -124,6 +129,28 @@ function v3PayloadFor(fakeInfo: FakeInfo, overrides: Record<string, unknown> = {
  * connection path exists (`endpoints.length > 0 || relay`). Relay origins are
  * canonical HTTPS origins and `targetId` is 64 lowercase hex.
  */
+const RELAY_TLS_KEY = fileURLToPath(new URL('../helpers/tls/key.pem', import.meta.url))
+const RELAY_TLS_CERT = fileURLToPath(new URL('../helpers/tls/cert.pem', import.meta.url))
+
+/** Runs an HTTPS server on a loopback ephemeral port and returns its `https:` origin. */
+function listenOrigin(server: HttpsServer): Promise<string> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      resolve(`https://127.0.0.1:${(server.address() as AddressInfo).port}`)
+    })
+  })
+}
+
+/** An `https:` origin nothing listens on: the TLS handshake can never start. */
+async function closedTlsOrigin(): Promise<string> {
+  const server = createServer()
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as AddressInfo).port
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+  return `https://127.0.0.1:${port}`
+}
+
 function v4PayloadFor(fakeInfo: FakeInfo, overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     v: 4,
@@ -139,8 +166,8 @@ function v4PayloadFor(fakeInfo: FakeInfo, overrides: Record<string, unknown> = {
   })
 }
 
-const RELAY_ONLY_V4 = (fakeInfo: FakeInfo): string =>
-  v4PayloadFor(fakeInfo, { endpoints: [] })
+const RELAY_ONLY_V4 = (fakeInfo: FakeInfo, overrides: Record<string, unknown> = {}): string =>
+  v4PayloadFor(fakeInfo, { endpoints: [], ...overrides })
 
 interface PairOptions {
   identity: Uint8Array
@@ -500,17 +527,18 @@ describe('pairWithPayload over a real loopback channel', () => {
     const fakeInfo = await makeApprovingFake()
     const store = await makeStore()
 
-    // 2.2.7 added QR v4 (relay agent): `endpoints` unchanged from v3, plus an
-    // optional `relay`. The connection path this version uses is still the
-    // direct one, so a v4 payload with endpoints must pair exactly like v3 —
-    // the relay half is metadata this version does not consume (issue #437;
-    // dialing it is #438). Deleting the v4 arm of the schema union turns this
-    // into `invalid-payload` at parse time, with no socket dialed.
+    // 2.2.7 added QR v4 (relay agent). The desktop emits it only for a relay
+    // path, always with `endpoints: []` plus a `relay`; the schema also admits
+    // both halves (one endpoints entry is enough), which is the shape pinned
+    // here. Direct candidates are dialed before the relay (#438), so this
+    // payload pairs directly and the relay half is STORED as the fallback —
+    // deleting the v4 arm of the schema union turns it into `invalid-payload`
+    // at parse time.
     const record = await pair({ identity, store, payload: v4PayloadFor(fakeInfo) })
 
     expect(record.hosts).toEqual([fakeInfo.host])
     expect(record.ports?.[fakeInfo.host]).toBe(fakeInfo.port)
-    expect(record).not.toHaveProperty('relay')
+    expect(record.relay).toEqual({ origin: 'https://relay.example.com', targetId: 'ab'.repeat(32) })
     expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(1)
     // The v4-only keys are SCHEMA fields of this arm, never "unknown": warning
     // about `relay` here would tell an operator to delete the field the peer
@@ -562,30 +590,119 @@ describe('pairWithPayload over a real loopback channel', () => {
     expect(fakeInfo.fake.socketCount).toBe(0)
   }, 15_000)
 
-  it('⑰b refuses a relay-only v4 invitation with its own verdict, never a generic invalid payload', async () => {
+  it('⑰b a relay-only v4 whose relay refuses the upgrade is relay-grant-required, never a generic invalid payload', async () => {
     const identity = await createDeviceIdentity()
     const fakeInfo = await makeApprovingFake()
     const store = await makeStore()
 
-    // A desktop with Relay enabled and LAN/VPN off publishes
-    // `{v:4, endpoints: [], relay}` (2.2.8). The payload is VALID — the schema
-    // refines exactly this shape — so calling it `invalid-payload` would send
-    // the caller hunting for a malformed QR. `relay-only` names the real
-    // cause, and the store stays empty because nothing was claimed.
-    const error = await pairingError(pair({ identity, store, payload: RELAY_ONLY_V4(fakeInfo) }))
+    // The official entry's shape: the upgrade is refused with 401 BEFORE the
+    // WebSocket opens (we never present a Cherry Cloud grant, so that is the
+    // only answer it can give us). The verdict must say so — a caller told
+    // "unreachable" would keep retrying a refusal that cannot change — and it
+    // must never claim the payload was malformed, which contradicts the kind.
+    const server = createHttpsServer({
+      key: readFileSync(RELAY_TLS_KEY),
+      cert: readFileSync(RELAY_TLS_CERT),
+    })
+    server.on('upgrade', (_request, socket) => {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+      socket.destroy()
+    })
+    const origin = await listenOrigin(server)
 
-    expect(error.kind).toBe('relay-only')
-    expect(error.message).toContain('Cherry Relay')
-    // The REMEDY, not just the feature name: a message that names the cause but
-    // not the way out leaves the operator with nothing to act on — and the
-    // prefix must never claim `invalid-payload`, which the kind contradicts.
-    expect(error.message).toContain('LAN/VPN')
-    expect(error.message).not.toContain('invalid pairing payload')
-    expect(store.list()).toEqual([])
-    // The refusal is local and pre-socket: the invitation is not spent.
-    expect(fakeInfo.fake.socketCount).toBe(0)
-    expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(0)
+    try {
+      const error = await pairingError(
+        pair({
+          identity,
+          store,
+          payload: RELAY_ONLY_V4(fakeInfo, {
+            relay: { origin, targetId: 'ab'.repeat(32) },
+          }),
+          wsOptions: insecureTlsOptions,
+          connectTimeoutMs: 3_000,
+          dialBudgetMs: 5_000,
+        }),
+      )
+
+      expect(error.kind).toBe('relay-grant-required')
+      // The REMEDY, not just the diagnosis: an operator who reads only the
+      // message must know the two ways out.
+      expect(error.message).toMatch(/self-host/i)
+      expect(error.message).toContain('official')
+      expect(error.message).not.toContain('invalid pairing payload')
+      expect(store.list()).toEqual([])
+      expect(fakeInfo.fake.socketCount).toBe(0)
+      expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(0)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   }, 15_000)
+
+  it('⑰f a relay-only v4 whose relay cannot be reached is relay-unreachable, and names the origin', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+
+    // A CLOSED loopback port: the TLS handshake never starts, so the failure is
+    // reachability, not a refusal. The two arms must not collapse into one
+    // verdict — they send the operator to different checks.
+    const origin = await closedTlsOrigin()
+    const error = await pairingError(
+      pair({
+        identity,
+        store,
+        payload: RELAY_ONLY_V4(fakeInfo, { relay: { origin, targetId: 'ab'.repeat(32) } }),
+        wsOptions: insecureTlsOptions,
+        connectTimeoutMs: 2_000,
+        dialBudgetMs: 4_000,
+      }),
+    )
+
+    expect(error.kind).toBe('relay-unreachable')
+    expect(error.message).toContain(origin)
+    expect(store.list()).toEqual([])
+    expect(fakeInfo.fake.socketCount).toBe(0)
+  }, 15_000)
+
+  it('⑰g pairs a relay-only invitation THROUGH the relay, and stores the endpoint that carried it', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+    const targetId = 'ab'.repeat(32)
+
+    // The desktop end of the relay is the REAL FakeCherry: the fake relay pipes
+    // bytes to it unchanged, so the approval below is the same Noise handshake,
+    // claim and poll a LAN pairing runs. This is the case #437 refused and
+    // #438 implements.
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = await pair({
+        identity,
+        store,
+        payload: RELAY_ONLY_V4(fakeInfo, { relay: { origin: relay.origin, targetId } }),
+        wsOptions: insecureTlsOptions,
+      })
+
+      // The record keeps the relay from the FIRST connect on: a relay-only
+      // device has no host to fall back to, so losing it would strand the
+      // device at the next reconnect.
+      expect(record.relay).toEqual({ origin: relay.origin, targetId })
+      expect(record.hosts).toEqual([])
+      expect(record.port).toBe(0)
+      expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(1)
+      expect(relay.rendezvous).toBe(1)
+
+      const persisted = store.list()
+      expect(persisted).toHaveLength(1)
+      expect(persisted[0]?.relay).toEqual({ origin: relay.origin, targetId })
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
 
   it('⑰c keeps the schema v4 refusals: a cleartext relay origin is invalid-payload', async () => {
     const identity = await createDeviceIdentity()
@@ -1568,7 +1685,7 @@ describe('pairWithPayload over a real loopback channel', () => {
     // Budget 0 named every candidate WITHOUT opening a socket.
     expect(fakeInfo.fake.socketCount).toBe(0)
 
-    const preamble = 'no candidate address could complete pairing ('
+    const preamble = 'no connection path could complete pairing ('
     expect(error.message.startsWith(preamble)).toBe(true)
     const segments = error.message.slice(preamble.length, -1).split('; ')
     // This '; ' split is sound only while no detail contains '; ': the
@@ -1635,7 +1752,7 @@ describe('pairWithPayload over a real loopback channel', () => {
     )
 
     expect(error.kind).toBe('unreachable')
-    const preamble = 'no candidate address could complete pairing ('
+    const preamble = 'no connection path could complete pairing ('
     const segment = error.message.slice(preamble.length, -1)
     // ONE candidate, ONE segment.
     expect(segment).not.toContain('; ')
@@ -1667,7 +1784,7 @@ describe('pairWithPayload over a real loopback channel', () => {
 
     expect(error.kind).toBe('unreachable')
     expect(error.message).toMatch(
-      /^no candidate address could complete pairing \(127\.0\.0\.1:1: websocket: .*\(code [A-Z0-9_]+\)\)$/,
+      /^no connection path could complete pairing \(127\.0\.0\.1:1: websocket: .*\(code [A-Z0-9_]+\)\)$/,
     )
     // Identity is the assertion: neither truncation marker is present.
     expect(error.message).not.toContain('…')
@@ -1721,7 +1838,7 @@ describe('pairWithPayload over a real loopback channel', () => {
     )
 
     expect(error.kind).toBe('unreachable')
-    const preamble = 'no candidate address could complete pairing ('
+    const preamble = 'no connection path could complete pairing ('
     const segments = error.message.slice(preamble.length, -1).split('; ')
     expect(segments).toHaveLength(2)
 
