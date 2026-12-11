@@ -15225,10 +15225,7 @@ var SseHub = class {
 		const close = () => this.#remove(client);
 		req.on?.("close", close);
 		res.on?.("close", close);
-		for (const device of snapshot) this.#write(client, "device-state", {
-			deviceId: device.deviceId,
-			state: device.state
-		});
+		for (const device of snapshot) this.#write(client, "device-state", device);
 		this.#ensureHeartbeat();
 	}
 	publish(event, payload) {
@@ -15236,10 +15233,14 @@ var SseHub = class {
 	}
 	/** Live device projections, sourced from the record + its connection state. */
 	#snapshot() {
-		return this.deps.store.list().map((device) => ({
-			deviceId: device.deviceId,
-			state: projectState(device, this.deps.connect)
-		}));
+		return this.deps.store.list().map((device) => {
+			const relayProblem = relayProblemOf(device, this.deps.connect);
+			return {
+				deviceId: device.deviceId,
+				state: projectState(device, this.deps.connect),
+				...relayProblem === void 0 ? {} : { relayProblem }
+			};
+		});
 	}
 	#write(client, event, payload) {
 		try {
@@ -16672,7 +16673,8 @@ function connectionFor(deviceId) {
 		console.info(`[cherry-remote] device ${deviceId} state -> ${deviceState}`);
 		publishDeviceState({
 			deviceId,
-			state: deviceState
+			state: deviceState,
+			...connection.relayGrantRequired ? { relayProblem: "grant-required" } : {}
 		});
 		if (deviceState === "offline" || deviceState === "identity-mismatch") noteError({
 			at: (/* @__PURE__ */ new Date()).toISOString(),

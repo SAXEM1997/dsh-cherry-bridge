@@ -91,11 +91,11 @@ A refused UPGRADE (401/403, read off the socket's last error: we never send a
 grant) is `relay-grant-required` — the official entry wants a Cherry Cloud
 grant we cannot mint, so the verdict names self-hosting instead of retrying;
 everything else is `relay-unreachable`. The pool LATCHES that refusal (#445):
-later attempts skip the relay (direct hosts still dial), `cherry_devices` and
-`GET /devices` report `relayProblem: 'grant-required'`, and only a close, an
-identity-mismatch or a new connection resets it — not the transient `offline`
-— the retry it suppresses. Both faces render it through
-ONE helper (`src/relay.ts`), which clips the peer-supplied origin.
+later attempts skip the relay (direct hosts still dial); `cherry_devices`,
+`GET /devices` and the `device-state` frame report `relayProblem:
+'grant-required'`; a close, identity-mismatch or new connection resets it, not
+the transient `offline` it suppresses. All faces render it through ONE helper
+(`src/relay.ts`), which clips the origin.
 The `origin` rules are the PIN's (`relayOriginSchema`).
 
 **Pacing: two tiers against the desktop's allowances.**

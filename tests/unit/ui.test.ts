@@ -1109,7 +1109,10 @@ describe('device card forgotten addresses', () => {
       ...responses,
     ])
     render(createElement(App, { eventSourceFactory: harness.eventSourceFactory }))
-    stream().emit({ event: 'device-state', data: { deviceId: device.deviceId, state: device.state } })
+    stream().emit({
+      event: 'device-state',
+      data: { deviceId: device.deviceId, state: device.state, relayProblem: device.relayProblem },
+    })
     await screen.findByText(device.displayName)
     return harness
   }
@@ -1209,6 +1212,35 @@ describe('device card forgotten addresses', () => {
       ),
     ).toBeTruthy()
     expect(screen.getByText('https://relay.corp.example')).toBeTruthy()
+  })
+
+  it('⑳d a device-state frame updates the relay hint without a reload', async () => {
+    await renderRecord({
+      ...base,
+      hosts: [],
+      ports: {},
+      port: 0,
+      relay: { origin: 'https://relay.corp.example', targetId: 'ef'.repeat(32) },
+    })
+
+    const hint =
+      '该中继入口需要 Cherry Cloud 访问许可，本插件无法出示；已停止重试。请在 Cherry Studio 改用自建中继，或改用官方 App 配对。'
+    expect(screen.queryByText(hint)).toBeNull()
+
+    stream().emit({
+      event: 'device-state',
+      data: { deviceId: base.deviceId, state: 'offline', relayProblem: 'grant-required' },
+    })
+
+    expect(await screen.findByText(hint)).toBeTruthy()
+
+    // Absence is meaningful: a later frame without the latch clears the hint,
+    // so a reconnect that ends the problem does not leave a stale warning.
+    stream().emit({
+      event: 'device-state',
+      data: { deviceId: base.deviceId, state: 'connected' },
+    })
+    await vi.waitFor(() => expect(screen.queryByText(hint)).toBeNull())
   })
 
   it('#204h forgetting one address POSTs that host and renders the server record back', async () => {
