@@ -137,6 +137,16 @@ export function App({
       const payload = parseFrame<DeviceStateEvent>(event.data)
       if (payload === undefined || typeof payload.deviceId !== 'string') return
       setStates((current) => ({ ...current, [payload.deviceId]: payload.state }))
+      // The relay latch can appear or clear on a transition (#445); the frame
+      // is its live carrier, so the card's hint does not wait for a reload.
+      // Absence is meaningful here: it clears a stale list-time hint.
+      setDevices((current) =>
+        current.map((entry) =>
+          entry.deviceId === payload.deviceId
+            ? { ...entry, relayProblem: payload.relayProblem }
+            : entry,
+        ),
+      )
     }
     const onPairingProgress = (event: { data: string }): void => {
       const payload = parseFrame<PairingProgressEvent>(event.data)

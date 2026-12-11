@@ -72,6 +72,11 @@ export interface DevicePatch {
 export interface DeviceStateEvent {
   deviceId: string
   state: DeviceState
+  /**
+   * The relay latch (#445): `'grant-required'` when the current relay refused
+   * the upgrade with 401/403. Optional; absence means "not latched".
+   */
+  relayProblem?: 'grant-required'
 }
 
 /**

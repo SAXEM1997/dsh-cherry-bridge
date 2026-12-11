@@ -12,6 +12,8 @@ experimental subagent panel. It builds to `lib/client.js`
   stays disabled until `subscribed` flips true.
 - **`device-state` is a FIRST-FRAME contract.** The REST list supplies the
   static fields; a card's light shows only a state the server actually sent.
+  The frame also carries `relayProblem` when the relay is latched (#445), so
+  the card's hint updates without a reload.
 - **Every user-visible string goes through `t()`** (`i18n.ts`, zh and en in the
   same change). A token that must never render — the missing-`EventSource`
   marker — is a constant, not a sentence, and the component translates it.

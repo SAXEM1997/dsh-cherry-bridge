@@ -594,7 +594,11 @@ function connectionFor(deviceId: string): DeviceConnection {
     // no token — just who went where.
     console.info(`[cherry-remote] device ${deviceId} state -> ${deviceState}`)
     // The event source (ruling 9): every transition reaches the SSE fan-out.
-    publishDeviceState({ deviceId, state: deviceState })
+    publishDeviceState({
+      deviceId,
+      state: deviceState,
+      ...(connection.relayGrantRequired ? { relayProblem: 'grant-required' as const } : {}),
+    })
     // Diagnostics (§5 「最近错误摘要」): landing in `offline` after having been up
     // is the connection-level error an operator comes to this report for.
     if (deviceState === 'offline' || deviceState === 'identity-mismatch') {

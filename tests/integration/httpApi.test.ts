@@ -951,6 +951,46 @@ describe('③ SSE stream', () => {
     ])
   })
 
+  it('a latched relay rides the initial device-state frame (#445)', async () => {
+    mount({
+      connect: () => ({ ...fakeConnection('offline'), relayGrantRequired: true }) as never,
+    })
+    store.upsert(record())
+
+    const res = new FakeResponse()
+    await ctx.server.dispatch(new FakeRequest(`${PREFIX}/events`, { host: HOST }), res)
+
+    expect(
+      res.events<{ deviceId: string; state: string; relayProblem?: string }>('device-state'),
+    ).toEqual([{ deviceId: 'dev-1', state: 'offline', relayProblem: 'grant-required' }])
+  })
+
+  it('a device-state frame carries relayProblem when the producer stamps it (#445)', async () => {
+    let pushState:
+      | ((event: { deviceId: string; state: DeviceState; relayProblem?: 'grant-required' }) => void)
+      | undefined
+    mount({
+      connect: () => fakeConnection('offline') as never,
+      onDeviceState: (cb) => {
+        pushState = cb
+      },
+    })
+    store.upsert(record())
+
+    const res = new FakeResponse()
+    await ctx.server.dispatch(new FakeRequest(`${PREFIX}/events`, { host: HOST }), res)
+
+    pushState?.({ deviceId: 'dev-1', state: 'offline', relayProblem: 'grant-required' })
+    const frames = res.events<{ deviceId: string; state: string; relayProblem?: string }>(
+      'device-state',
+    )
+    expect(frames[frames.length - 1]).toEqual({
+      deviceId: 'dev-1',
+      state: 'offline',
+      relayProblem: 'grant-required',
+    })
+  })
+
   it('cleans up the subscription on client disconnect (no leaked handles)', async () => {
     vi.useFakeTimers()
     try {

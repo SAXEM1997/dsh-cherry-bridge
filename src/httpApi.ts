@@ -153,6 +153,12 @@ export interface DeviceSummary {
 export interface DeviceStateEvent {
   deviceId: string
   state: DeviceState
+  /**
+   * Why a configured relay is not being tried (#445): `'grant-required'` once
+   * the entry refused the upgrade with 401/403. Optional — a producer without
+   * the fact omits it, and the page treats absence as "not latched".
+   */
+  relayProblem?: 'grant-required'
 }
 
 /**
@@ -780,7 +786,7 @@ class SseHub {
 
     // First frame: the current full state, one frame per known device.
     for (const device of snapshot) {
-      this.#write(client, 'device-state', { deviceId: device.deviceId, state: device.state })
+      this.#write(client, 'device-state', device)
     }
 
     this.#ensureHeartbeat()
@@ -791,11 +797,15 @@ class SseHub {
   }
 
   /** Live device projections, sourced from the record + its connection state. */
-  #snapshot(): Array<{ deviceId: string; state: DeviceState }> {
-    return this.deps.store.list().map((device) => ({
-      deviceId: device.deviceId,
-      state: projectState(device, this.deps.connect),
-    }))
+  #snapshot(): DeviceStateEvent[] {
+    return this.deps.store.list().map((device) => {
+      const relayProblem = relayProblemOf(device, this.deps.connect)
+      return {
+        deviceId: device.deviceId,
+        state: projectState(device, this.deps.connect),
+        ...(relayProblem === undefined ? {} : { relayProblem }),
+      }
+    })
   }
 
   #write(client: SseClient, event: string, payload: unknown): void {
