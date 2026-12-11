@@ -43,17 +43,13 @@ byte-safe clamps (`defaults.ts`: a 4-bytes-per-char worst case over the peer's
 4,096-char `INLINE_TEXT_LIMIT`, +2 KiB margin) fix it; the effective page size
 is `min(negotiated pageItems, clamp)`.
 
-**Upstream context (#21854, shipped in 2.1.8).** A `PAGE_ITEM_BYTES` byte budget
-(62,279) was added to every paged `agent.*.list` face (`pageOf` truncates,
-`queryPage` re-queries a keyset page at a halved limit); an item that cannot fit
-raises `RESOURCE_EXHAUSTED`. No release through 2.1.7 carries it, so the clamps
-stay.
-
-Follow-up [`#21951`](https://github.com/CherryHQ/cherry-studio/issues/21951):
-an item above the budget **dead-ends the cursor** and is reported retryable. A
-peer may therefore come back with a page **shorter** than requested while still
-promising more — our walk follows that (`toolsListWalkCompat.test.ts` T2) — and
-must never come back **longer** (`CherryPage.pageOverflow`).
+**Upstream context (#21854, shipped in 2.1.8).** A `PAGE_ITEM_BYTES` budget
+(62,279) was added to every paged `agent.*.list` face; an item that cannot fit
+raises `RESOURCE_EXHAUSTED`. Nothing through 2.1.7 carries it, so the clamps stay.
+Follow-up #21951: such an item **dead-ends the cursor**, so a peer may answer a
+page **shorter** than requested while still promising more — our walk follows
+that (`toolsListWalkCompat.test.ts` T2) — and must never come back **longer**
+(`CherryPage.pageOverflow`).
 
 **Paged summaries (#105).** The hello `agentMessageSummariesVersion` bit is
 stored beside `limits` per hello (absent when unadvertised — no reconnect
@@ -391,10 +387,6 @@ Three `truncationReason` values mean different things:
   itself: the content that was read is returned (with the token when one can be
   named), and the rest is reached with `cherry_read`, which has no deadline.
 
-Keep this distinction in the README. Collapsing `aggregate-bytes` into "raise
-`limit`" was a field defect: the caller paid every round trip and never saw the
-cut-off history.
-
 **Two token forms, both prefixed** — the prefix is ours, the rest is opaque:
 
 - `cursor:<peerPosition>` — the walk consumed its whole collected window, so the
@@ -407,24 +399,22 @@ cut-off history.
   message**; the resume read starts cursorless, scans from the newest end until
   it has met the anchor (discarding pages whole), and returns what follows it.
 
-**The peer's cursor format is never parsed or validated.** The real desktop's is
-an opaque keyset token, the loopback peer's a numeric offset, and a future
-desktop may change it; so every token we emit is self-describing and every token
-we accept must carry one of our two prefixes; anything else is refused **before any device work**. Not pedantry: a malformed cursor handed to the real desktop is **silently
-swallowed** (it falls back to the newest page), so a forwarded foreign string
-comes back as the newest page presented as "continued history".
+**The peer's cursor format is never parsed or validated** (an opaque keyset
+token; the loopback peer's is a numeric offset). Every token we emit is
+self-describing and every token we accept carries one of our two prefixes;
+anything else is refused **before any device work** — the real desktop
+**silently swallows** a malformed cursor, so a forwarded foreign string would
+come back as the newest page presented as "continued history".
 
-**An anchor the walk cannot find is loud.** If the peer's terminal page arrives
-with the anchor still unfound, the read throws naming the message id (it is
-probably gone: deleted, or the session replaced), rather than an empty page that
-reads as "no older history". A scan
-past `MAX_ANCHOR_SCAN_PAGES` (500 pages) throws for the same reason.
+**An anchor the walk cannot find is loud.** When the terminal page arrives with
+the anchor unfound, the read throws naming the message id (it is probably gone),
+never an empty page that reads as "no older history"; a scan past
+`MAX_ANCHOR_SCAN_PAGES` (500 pages) throws for the same reason.
 
 **Every existing guard stays in force during a scan** — the stuck-cursor check,
-the cursor-cycle `seen` set, the consecutive-empty-page run and
-`MAX_AGGREGATE_PAGES`. The empty-page run counts the **raw** page the peer
-served, never what the scan kept: a page nobody wanted is still progress. The item ceiling counts **returned** items, so a scan's discarded pages do
-not spend the caller's `limit`.
+the cursor-cycle `seen` set, the consecutive-empty-page run (which counts the
+**raw** page, never what the scan kept) and `MAX_AGGREGATE_PAGES`. The item
+ceiling counts **returned** items, so a scan's discarded pages spend no `limit`.
 
 **The LIST face (issue #65) speaks the same vocabulary with one addition.** A
 list walk is scoped by (method, device, filters), and the peer's page position is
@@ -492,9 +482,9 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   detector, so applying it there would be the same bug mirrored: refusing to name
   a token the parser takes.
   **The round trip itself is a test, not a promise.** `parseMessageResume` is
-  exported for one property: every token these emitters NAME is one it ACCEPTS,
-  asserted over a probe table rather than per-clause. A clause no probe reaches
-  still slips through; over-refusal costs resumability, not correctness.
+  exported so a probe table can assert that every token these emitters NAME is
+  one it ACCEPTS; a clause no probe reaches still slips through, and
+  over-refusal costs resumability, not correctness.
   The failure mode: an emitted stop point the same tool refuses — a useless
   token whose refusal surfaces at resume, not at the answer. A
   refused remainder yields no token at all — `truncated` already says the
@@ -510,26 +500,20 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   message id is an `opaqueId` too, so a padded id is schema-valid and really does
   reach the anchor arm. The LENGTH ceiling is the sibling guard in the next
   bullet.
-- **The ceiling is enforced on the way OUT too.** `MAX_RESUME_TOKEN_CHARS` is judged by both parsers, so a token
-  over it is one this tool would refuse on replay, and emitting it would hand
-  the caller a stop point that can never be used. Both emitters run the FINAL
-  token string through `withinResumeTokenCeiling` — the message face's
-  `cursor:` and `after:` arms alike, and the list face's encoded token — and
-  name nothing when it is over the bound: `truncated` still says the walk was
-  cut, and the remedy follows the reason as set out above. The comparison is
-  `<=`, so exactly 4,096 characters is still emitted. The guard measures the
-  string it is about to hand out, never a reconstruction of its length, so a
-  format change cannot leave it behind. A well-behaved peer is far below it:
-  `opaqueId` caps a cursor at 256 characters.
+- **The ceiling is enforced on the way OUT too.** `MAX_RESUME_TOKEN_CHARS` is
+  judged by both parsers, so a longer token is one this tool would refuse on
+  replay. Both emitters run the FINAL string through
+  `withinResumeTokenCeiling` (the message face's `cursor:`/`after:` arms and the
+  list face's encoded token) and name nothing over the bound: `truncated` still
+  says the walk was cut, and the remedy follows the reason. The comparison is
+  `<=`; the guard measures the string it is about to hand out, never a
+  reconstruction of its length. A well-behaved peer stays far below it
+  (`opaqueId` caps a cursor at 256 characters).
 - **The `after:` arm's LENGTH case is pinned on the function; its CONTENT case
-  runs through the tool.** Projecting the anchor message sends the same id to
-  `agent.parts.list`, so an id above the token ceiling fails its parts walk and
-  is never RETURNED — that arm is pinned by driving `messageResumeToken`
-  directly (`tests/unit/resumeTokenEmit.test.ts`). The CONTENT refusal IS
-  reachable (`opaqueId` allows padding): `tests/integration/toolsReadResume.test.ts`
-  ⑭d/⑭e/⑭f. The `cursor:` arm and the list face keep theirs
-  (`toolsReadResume.test.ts` ⑭a/⑭b, `toolsRead.test.ts` ⑦h), which is why that
-  helper is exported.
+  runs through the tool**: projecting the anchor sends the same id to
+  `agent.parts.list`, so an id above the ceiling is never RETURNED
+  (`tests/unit/resumeTokenEmit.test.ts`); the CONTENT refusal is reachable
+  through `opaqueId` padding (`toolsReadResume.test.ts` ⑭d–⑭f).
 - **The tool DESCRIPTION is part of the contract, and it is pinned.** The guards
   above bound what a tool ACCEPTS and NAMES, so a description promising a token
   unconditionally is a claim the tool contradicts — and a model reads it first. Every TOP-LEVEL description
@@ -643,6 +627,22 @@ Anything that certifies **wrong or unverifiable** bytes does not degrade:
   qualifies.
 - A terminal aggregate that cannot assemble is a **content** problem, not a
   verdict; guidance points at `cherry_read`.
+
+### Interaction forms (#439)
+
+`agentInteractionFormsVersion: 1` (hello; desktop 2.2.8) unlocks the `submit`
+response variant and the `form` / `toolName` / `hasForm` on an interaction.
+
+- **The bit is the gate** (`limits.interactionForms !== 1` refuses in band as
+  `unsupported`, before the wire, AFTER the retry consult): `respond` is a
+  discriminated union, so an unknown body is a protocol violation.
+- **The form is the peer's**: `actionId` and value keys are not pre-validated.
+- **The projection is bounded and honest**: a `{ref}` form reports
+  `{externalized: true}`, never an empty one; steps name fields by `fieldIds`;
+  a select's options are its `{value, label}` pair;
+  lists are capped (steps 32, fields 64, options 32, actions 16), strings
+  clipped.
+- A `submit` is a COMMAND: same ledger, same cache-derived triple.
 
 ### `cherry_tasks`: an optional face discovered by PROBING (#381)
 
@@ -986,7 +986,4 @@ Notable faces:
 | 2.2.7: Cherry Relay — the desktop dials OUT to `wss://<origin>/v1/relay`, so a client reaches it with no public port; relay-only invitations are **QR v4**, and `connection.endpoints` gains `relay` | `relay` is on every status, so its presence is not proof the listener is ready (see [Relay dialing](#relay-dialing-438)) |
 | `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
 
-**Trap in the official app.** Its scope layer honours `details.retryable:false`
-but has no adaptive page size, so a byte-budget `RESOURCE_EXHAUSTED` never
-converges; ours is the byte-safe **clamp**.
 

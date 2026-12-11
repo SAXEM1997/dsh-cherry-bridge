@@ -4579,7 +4579,8 @@ var DeviceConnection = class {
 			...unackedBytes === void 0 ? {} : { unackedBytes },
 			...typeof hello.agentMessageSummariesVersion === "number" ? { messageSummaries: hello.agentMessageSummariesVersion } : {},
 			...typeof hello.agentUploadsVersion === "number" ? { uploads: hello.agentUploadsVersion } : {},
-			...hello.agentSessionModelSelection === true ? { modelSelection: true } : {}
+			...hello.agentSessionModelSelection === true ? { modelSelection: true } : {},
+			...typeof hello.agentInteractionFormsVersion === "number" ? { interactionForms: hello.agentInteractionFormsVersion } : {}
 		};
 		link.client.updateMaxInFlight(businessWindowFor(this.#limits.inFlightRequests));
 		let auth;
@@ -11836,6 +11837,7 @@ var CherryToolEngine = class {
 	/** The tool-facing projection of one interaction. */
 	#interactionView(raw) {
 		const kind = typeof raw["kind"] === "string" ? raw["kind"] : "decision";
+		const form = this.#formView(raw["form"]);
 		return {
 			interactionId: String(raw["interactionId"] ?? ""),
 			revision: String(raw["revision"] ?? ""),
@@ -11845,13 +11847,80 @@ var CherryToolEngine = class {
 			kind,
 			summary: String(raw["summary"] ?? ""),
 			...typeof raw["inputDigest"] === "string" ? { inputDigest: raw["inputDigest"] } : {},
+			...typeof raw["toolName"] === "string" ? { toolName: clipText(raw["toolName"], 160) } : {},
+			...raw["hasForm"] === true ? { hasForm: true } : {},
+			...form === void 0 ? {} : { form },
 			...kind === "question" ? { questions: questionKeysOf(raw["input"]) } : {}
 		};
+	}
+	/**
+	* The tool-facing projection of an interaction FORM (#439), bounded like
+	* every other peer-supplied payload: unknown fields are dropped, text is
+	* clipped per site, and the lists are capped. An EXTERNALIZED form (`{ref}`)
+	* is reported as such rather than silently omitted — a caller that cannot
+	* read it must know the difference between "no form" and "a form it cannot
+	* see".
+	*/
+	#formView(raw) {
+		if (!isRecord$1(raw)) return void 0;
+		if (isRecord$1(raw["ref"])) {
+			const ref = raw["ref"];
+			return {
+				externalized: true,
+				...typeof ref["contentId"] === "string" ? { contentId: clipText(ref["contentId"], 160) } : {}
+			};
+		}
+		if (typeof raw["version"] !== "number") return void 0;
+		const text = (value, max) => typeof value === "string" ? clipText(value, max) : void 0;
+		const put = (target, key, value, max) => {
+			const clipped = text(value, max);
+			if (clipped !== void 0) target[key] = clipped;
+		};
+		const list = (value) => Array.isArray(value) ? value.filter(isRecord$1) : [];
+		const fields = (value) => list(value).slice(0, 64).map((field) => {
+			const out = {};
+			put(out, "id", field["id"], 160);
+			put(out, "kind", field["kind"], 32);
+			put(out, "label", field["label"], 240);
+			put(out, "description", field["description"], 240);
+			if (field["required"] === true) out["required"] = true;
+			if (Array.isArray(field["options"])) out["options"] = list(field["options"]).slice(0, 32).map((option) => {
+				const mapped = {};
+				put(mapped, "value", option["value"], 240);
+				put(mapped, "label", option["label"], 240);
+				put(mapped, "description", option["description"], 240);
+				return mapped;
+			});
+			return out;
+		});
+		const out = { version: raw["version"] };
+		put(out, "formType", raw["formType"], 64);
+		put(out, "title", raw["title"], 240);
+		put(out, "subtitle", raw["subtitle"], 240);
+		put(out, "presentation", raw["presentation"], 32);
+		out["steps"] = list(raw["steps"]).slice(0, 32).map((step) => {
+			const projected = {};
+			put(projected, "id", step["id"], 160);
+			put(projected, "title", step["title"], 240);
+			projected["fieldIds"] = Array.isArray(step["fieldIds"]) ? step["fieldIds"].filter((id) => typeof id === "string").slice(0, 64).map((id) => clipText(id, 160)) : [];
+			return projected;
+		});
+		out["fields"] = fields(raw["fields"]);
+		out["actions"] = list(raw["actions"]).slice(0, 16).map((action) => {
+			const projected = {};
+			put(projected, "id", action["id"], 160);
+			put(projected, "label", action["label"], 240);
+			put(projected, "tone", action["tone"], 32);
+			put(projected, "submitMode", action["submitMode"], 32);
+			if (action["isDismiss"] === true) projected["isDismiss"] = true;
+			return projected;
+		});
+		return out;
 	}
 	#respondTool() {
 		return defineCherryTool({
 			name: "cherry_respond",
-			description: "Answer a pending interaction. A `question` MUST be answered with `response: {kind: \"answer\", answers: {...}}`, keyed by the FULL question text and covering EVERY question (the peer refuses a partial set with CONFLICT). Approving a question is refused; use `decision: \"deny\"` to abandon one. A `decision` card takes `decision: \"approve\" | \"deny\"`. The staleness triple (expectedRevision / expectedExecutionId / inputDigest) is taken from the subscription cache, not from the caller.",
+			description: "Answer a pending interaction. A `question` with no form MUST be answered with `response: {kind: \"answer\", answers: {...}}`, keyed by the FULL question text and covering EVERY question (the peer refuses a partial set with CONFLICT). A card that CARRIES a form (`hasForm`, with `form` on `cherry_interactions`) takes `response: {kind: \"submit\", actionId, values}`, where `actionId` is one of the form's `actions[].id` and `values` maps field ids to values — only on a desktop that advertises interaction forms. Approving a question is refused; use `decision: \"deny\"` to abandon one. A `decision` card takes `decision: \"approve\" | \"deny\"`. The staleness triple (expectedRevision / expectedExecutionId / inputDigest) is taken from the subscription cache, not from the caller.",
 			parameters: {
 				type: "object",
 				properties: {
@@ -11877,17 +11946,26 @@ var CherryToolEngine = class {
 						properties: {
 							kind: {
 								type: "string",
-								enum: ["answer"]
+								enum: ["answer", "submit"]
 							},
 							answers: {
 								type: "object",
 								additionalProperties: true,
 								description: "Every question text mapped to its answer, each value a string. Blank answers are refused."
+							},
+							actionId: {
+								type: "string",
+								description: "For `kind: \"submit\"`: the id of an action the card's FORM offers (`cherry_interactions`'s `form.actions[].id`). Requires a desktop that advertises the forms capability."
+							},
+							values: {
+								type: "object",
+								additionalProperties: true,
+								description: "For `kind: \"submit\"`: field id → value, from the form's `fields`. A key the form does not declare is refused by the peer."
 							}
 						},
-						required: ["kind", "answers"],
+						required: ["kind"],
 						additionalProperties: false,
-						description: "The structured answer form, required for a `question` card."
+						description: "The structured answer: `{kind: \"answer\", answers}` for a `question`, or `{kind: \"submit\", actionId, values?}` for a card that carries a form."
 					},
 					commandId: {
 						type: "string",
@@ -11921,11 +11999,24 @@ var CherryToolEngine = class {
 					error: "invalid-decision",
 					message: "`decision` accepts exactly \"approve\" or \"deny\""
 				};
+				let submits = false;
 				if (response !== void 0) {
-					const answers = response["answers"];
-					if (response["kind"] !== "answer" || !isRecord$1(answers)) return {
+					const kind = response["kind"];
+					if (kind === "submit") {
+						const actionId = optionalString(response["actionId"]);
+						if (actionId === void 0 || actionId.trim() === "") return {
+							error: "invalid-response",
+							message: "a `submit` response needs a non-empty `actionId` (the form action to take)"
+						};
+						const values = response["values"];
+						if (values !== void 0 && !isRecord$1(values)) return {
+							error: "invalid-response",
+							message: "a `submit` response's `values` must be an object of field id → value"
+						};
+						submits = true;
+					} else if (kind !== "answer" || !isRecord$1(response["answers"])) return {
 						error: "invalid-response",
-						message: "`response` must be {kind:\"answer\", answers:{<question text>: <answer>}}"
+						message: "`response` must be {kind:\"answer\", answers} or {kind:\"submit\", actionId, values?}"
 					};
 				}
 				const callerId = optionalString(args["commandId"]);
@@ -11941,6 +12032,10 @@ var CherryToolEngine = class {
 					if (!sameCommandValue(remembered.fingerprint, fingerprint)) throw commandBodyDiffers();
 					return this.#command(connection, RESPOND_METHOD, remembered.body);
 				}
+				if (submits && connection.limits.interactionForms !== 1) return {
+					error: "unsupported",
+					message: "this desktop does not advertise interaction forms (hello `agentInteractionFormsVersion`), so a `submit` response cannot be sent; answer with `decision` or `response: {kind:\"answer\"}` instead"
+				};
 				await this.#ensureSubscription(record.deviceId, sessionId);
 				const subscriptions = this.#deps.subs(record.deviceId);
 				const snapshot = await this.#interactionSnapshot(connection, subscriptions, record.deviceId, sessionId, interactionId);
