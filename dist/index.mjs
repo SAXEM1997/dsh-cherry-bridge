@@ -16175,7 +16175,8 @@ async function patchDevice(req, res, route, deviceId) {
 	const summary = deviceSummary(route, next);
 	if (patch.enabled !== void 0 && patch.enabled !== previousEnabled) route.hub.publish("device-state", {
 		deviceId,
-		state: summary.state
+		state: summary.state,
+		...summary.relayProblem === void 0 ? {} : { relayProblem: summary.relayProblem }
 	});
 	writeJson(res, 200, summary);
 }

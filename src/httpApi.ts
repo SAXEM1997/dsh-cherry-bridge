@@ -2056,7 +2056,11 @@ async function patchDevice(
   // projection feeds both, so the frame and the body cannot disagree.
   const summary = deviceSummary(route, next)
   if (patch.enabled !== undefined && patch.enabled !== previousEnabled) {
-    route.hub.publish('device-state', { deviceId, state: summary.state })
+    route.hub.publish('device-state', {
+      deviceId,
+      state: summary.state,
+      ...(summary.relayProblem === undefined ? {} : { relayProblem: summary.relayProblem }),
+    })
   }
 
   writeJson(res, 200, summary)

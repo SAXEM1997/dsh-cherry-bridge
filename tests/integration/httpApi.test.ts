@@ -1692,6 +1692,38 @@ describe('⑤ disable/enable flow', () => {
     ])
   })
 
+  it('the PATCH frame carries the relay latch (#448 follow-up)', async () => {
+    const dev = { ...fakeConnection('offline'), relayGrantRequired: true }
+    mount({ connect: () => dev as never })
+    store.upsert(record({ enabled: false }))
+
+    const res = new FakeResponse()
+    await ctx.server.dispatch(new FakeRequest(`${PREFIX}/events`, { host: HOST }), res)
+
+    const enabled = await call('/devices/dev-1', {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled: true }),
+    })
+    expect(enabled.status).toBe(200)
+    expect(enabled.json).toMatchObject({
+      enabled: true,
+      state: 'offline',
+      relayProblem: 'grant-required',
+    })
+
+    // The frame and the body come from ONE projection; the UI treats an absent
+    // `relayProblem` as "clear", so a frame without it would erase the hint the
+    // response just set.
+    const frames = res.events<{ deviceId: string; state: string; relayProblem?: string }>(
+      'device-state',
+    )
+    expect(frames[frames.length - 1]).toEqual({
+      deviceId: 'dev-1',
+      state: 'offline',
+      relayProblem: 'grant-required',
+    })
+  })
+
   it('publishes the new state on the stream when a device is disabled', async () => {
     const dev = fakeConnection('connected')
     mount({ connect: () => dev as never })
