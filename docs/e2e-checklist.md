@@ -762,7 +762,7 @@ Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是�
 | 中继进程关掉后配对 | `relay-unreachable`，错误里带中继 origin | 工具错误 |
 | 先用直连配一次（v3 二维码），再在桌面端开 relay | 不需要重新配对：下一次握手学到 `relay`，`GET /devices` 出现「中继」行 | 设置页 / `GET /devices` |
 | 设置页 | relay-only 设备显示「中继 + origin」和「没有直接地址」提示；有直连地址的只显示中继行 | 设置页截图 |
-| 已配对桌面只通告官方 relay（grant 保护），设置页已打开 | 首次 401 后卡片显示「已停止重试」提示，**不刷新页面**；断开重连后提示随新连接清除，401 后再次出现；直连仍可用 | 设置页截图 |
+| 已配对桌面只通告官方 relay（grant 保护），设置页已打开 | 首次 401 后卡片显示「已停止重试」提示，**不刷新页面**；在设置页把该设备**禁用再启用**（新连接）后提示清除，401 后再次出现；直连仍可用 | 设置页截图 |
 
 失败时的第一手判断：`relay-grant-required` = 对端入口要求 Cherry Cloud 许可（我们永远不送 grant），
 换自建入口；`relay-unreachable` = 会合地址连不上（TLS/端口/DNS），不是许可问题。
