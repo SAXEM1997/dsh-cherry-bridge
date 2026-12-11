@@ -188,7 +188,10 @@ export function DeviceCard({ device, state, onSaved, onRemoved }: DeviceCardProp
   const saveAddress = (event: FormEvent): void => {
     event.preventDefault()
     const hosts = parseHosts(hostsText)
-    if (hosts.length === 0) {
+    // An EMPTY list is legal only when the record keeps a relay to dial: that
+    // is a relay-only device, which the server and the archive both accept
+    // (#438). Without one there would be nothing to dial at all.
+    if (hosts.length === 0 && device.relay === undefined) {
       setError(t('device.error.hostsRequired'))
       return
     }

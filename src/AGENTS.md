@@ -86,9 +86,11 @@ copy. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
 relay-ONLY (`endpoints: []`). Dial order: every direct candidate, THEN the relay
 once (a relay-only record walks straight to it) — and the DIRECT phase is
 bounded to ONE connect timeout when a relay exists (the official app races the
-relay at 5 s; we cap the whole walk instead), so stale addresses cannot starve
-the fallback. Pairing reserves the relay's slice the same way
-(`relayReserveMs`). A relay link is WATCHED like a socket (`stream.on('close')`
+relay at 5 s; we cap the walk instead): no candidate STARTS on a spent budget,
+and each admitted dial is clamped to what is left, so stale addresses cannot
+starve the fallback. The budget bounds the WALK, not one attempt's handshake —
+the Noise/hello phase is bounded by the connection timeout and the rpc default.
+Pairing reserves the relay's slice the same way (`relayReserveMs`). A relay link is WATCHED like a socket (`stream.on('close')`
 → `#onLinkLost`), or a dead relay would look online until the next request.
 The archive keeps the endpoint in `DeviceRecord.relay` (OPTIONAL, versionless
 like `forgottenHosts`), taught by each handshake via `learnRelay`; `relay: null`
@@ -669,8 +671,9 @@ rule 2: probe, latch, never widen `degraded`).
 (`number`) maps — one per candidate host. A stored v4 record
 carries every entry (missing/unknown hosts, junk values rejected); the DIAL's
 `?.` fallback (`ws`/`port`) serves only an in-memory pre-validation record.
-`port` is the winner's at pairing, the operator's after a PATCH, and the
-fallback. The steady-state dial uses `directEndpointUrl` + both maps (`??`):
+`port` is the winning DIRECT candidate's at pairing (first candidate's port when
+only a relay won, 0 when there was no direct candidate at all), the operator's
+after a PATCH, and the fallback. The steady-state dial uses `directEndpointUrl` + both maps (`??`):
 `wss`→`wss` (#126), non-winner host→own port (#135); pairing dials the QR
 candidate's own host/port/scheme, never the record. v2→v3 backfills `ws`,
 v3→v4 `ports` from `port`, atomic on read. Scheme loss breaks a TLS proxy;
@@ -710,6 +713,9 @@ host's mark in the same write: an explicit operator list is intent to dial, and
 Forgetting the LAST candidate is refused (`LastCandidateHostError`) and writes
 nothing — a record with nothing to dial answers `offline` until a re-pair or a
 PATCH writes a fresh `hosts` list.
+A RELAY saves the last-candidate refusal: with `relay` present, forgetting the
+last direct host is legal (a relay-only record still dials), and a PATCH may
+send `hosts: []` for the same reason; without one both are refused, by name.
 `forgottenHosts` is optional and versionless: absence means "nothing forgotten",
 an older build ignores the key. TWO consequences:
 a RE-PAIR replaces the record wholesale and clears every mark, and a DOWNGRADE

@@ -35,7 +35,11 @@ export function relayVerdict(
   socketFailure: string | undefined,
 ): RelayVerdict {
   const origin = clipText(relay.origin, RELAY_ORIGIN_MAX)
-  if (/\b40[13]\b/.test(socketFailure ?? '')) {
+  // The UPGRADE wording, not a bare status number: an origin whose port is
+  // literally 401/403 puts "40x" into an ECONNREFUSED message, and matching
+  // that would send an operator to self-host a relay that is simply down
+  // (#438 round 3).
+  if (/response: 40[13]/.test(socketFailure ?? '')) {
     return {
       kind: 'grant-required',
       message:

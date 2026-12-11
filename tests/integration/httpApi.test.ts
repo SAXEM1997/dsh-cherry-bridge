@@ -435,6 +435,46 @@ describe('① REST round-trip', () => {
     expect(json.port).toBe(8765)
   })
 
+  it('PATCH accepts an EMPTY hosts list only when a relay remains to dial', async () => {
+    mount()
+    store.upsert(
+      record({
+        hosts: [],
+        port: 0,
+        security: {},
+        ports: {},
+        relay: { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) },
+      }),
+    )
+
+    // A relay-only record is a legal state: the relay is the path.
+    store.upsert(
+      record({
+        hosts: ['192.168.1.20'],
+        security: { '192.168.1.20': 'ws' },
+        ports: { '192.168.1.20': 8765 },
+        relay: { origin: 'https://relay.corp.example', targetId: 'ab'.repeat(32) },
+      }),
+    )
+    // The record-level port may stay as it is: with no host it dials nothing,
+    // and a later PATCH that adds one must name the port (the guard above).
+    const emptied = await call('/devices/dev-1', {
+      method: 'PATCH',
+      body: JSON.stringify({ hosts: [] }),
+    })
+    expect(emptied.status).toBe(200)
+    expect((emptied.json as Record<string, unknown>).hosts).toEqual([])
+
+    // WITHOUT one, the same edit would leave the device nothing to dial.
+    store.upsert(record({ relay: undefined }))
+    const refused = await call('/devices/dev-1', {
+      method: 'PATCH',
+      body: JSON.stringify({ hosts: [] }),
+    })
+    expect(refused.status).toBe(400)
+    expect((refused.json as Record<string, unknown>).error).toBe('invalid-request')
+  })
+
   it('POST /pair returns 202 + claimId immediately and pushes progress over SSE', async () => {
     mount()
     const res = new FakeResponse()

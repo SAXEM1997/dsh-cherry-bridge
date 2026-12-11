@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
-import type { AddressInfo } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import type { ComponentLogger, Logger } from '@libp2p/interface'
 import {
   connectSecureChannel,
@@ -2953,6 +2953,95 @@ describe('the relay path (issue #438)', () => {
       expect(connection.state).toBe('connected')
       expect(relay.rendezvous).toBe(1)
       expect(fakeInfo.fake.methodCount('connection.hello')).toBe(1)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳f the direct phase spends ONE connect timeout, not one per address: only the first candidate is dialed', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId: 'ab'.repeat(32),
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    // ACCEPTING servers that never speak: a dial to one hangs until its own
+    // timeout, which is the only shape that can spend the direct budget. (A
+    // closed port refuses in a millisecond, so it never reaches the guard --
+    // ⑳e's "dead host" is that fast case and cannot pin the bound.)
+    const sockets: Socket[] = []
+    const hosts = ['127.0.0.2', '127.0.0.3', '127.0.0.4']
+    const servers = hosts.map(() => createServer((socket) => sockets.push(socket)))
+    const ports: number[] = []
+    for (const [index, server] of servers.entries()) {
+      ports.push(
+        await new Promise<number>((resolve) =>
+          server.listen(0, hosts[index]!, () => resolve((server.address() as AddressInfo).port)),
+        ),
+      )
+    }
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts,
+        security: Object.fromEntries(hosts.map((host) => [host, 'ws' as const])),
+        ports: Object.fromEntries(hosts.map((host, index) => [host, ports[index]!])),
+        port: ports[0]!,
+        relay: { origin: relay.origin, targetId: 'ab'.repeat(32) },
+      })
+      const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions, connectTimeoutMs: 300 })
+
+      // Bounded, the direct walk stops on its spent budget (at most one more
+      // candidate admitted while the first dial was still timing out); the relay
+      // carries the connection. Unbounded, EVERY candidate is dialed first --
+      // that is the mutation-verified difference, and it is why the assertion is
+      // `< hosts.length` rather than an exact count: under a loaded worker, a
+      // hung dial may fail a few milliseconds before its own timeout, letting
+      // one more candidate start, while the unbounded world always reaches all
+      // three.
+      await connection.connect()
+      expect(sockets.length).toBeLessThan(hosts.length)
+      expect(relay.rendezvous).toBe(1)
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))))
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳g a link that dies inside the endpoints window is NOT published as connected', async () => {
+    const identity = await createDeviceIdentity()
+    // `endpoints.hang` holds `connection.endpoints` open for the client's full
+    // 2 s bound -- the window in which the relay is killed below.
+    const fakeInfo = await makeFake({
+      hello: { capabilities: { connectionEndpointsVersion: 1 } },
+      endpoints: { hang: true },
+    })
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId: 'ab'.repeat(32),
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts: [],
+        security: {},
+        ports: {},
+        port: 0,
+        relay: { origin: relay.origin, targetId: 'ab'.repeat(32) },
+      })
+      const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions })
+
+      const attempt = connection.connect()
+      // The call is IN FLIGHT: killing the relay now puts the death inside the
+      // best-effort window, which used to be swallowed whole (#438 round 3).
+      // The hung handler is PENDING, so the fake's in-flight counter -- not a
+      // completed-call count -- is the predicate that says the window is open.
+      await vi.waitFor(() => expect(fakeInfo.fake.inFlight).toBeGreaterThan(0), { timeout: 5_000 })
+      relay.dropAll()
+
+      await expect(attempt).rejects.toThrow()
+      expect(connection.state).not.toBe('connected')
     } finally {
       await relay.stop()
     }

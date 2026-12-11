@@ -665,10 +665,12 @@ function parsePatch(body: Record<string, unknown>): DevicePatch {
 
   const hosts = body['hosts']
   if (hosts !== undefined) {
-    // Whole-replace needs a whole list: an empty array would leave a device
-    // with no candidate address at all, which is a broken record, not an edit.
-    if (!Array.isArray(hosts) || hosts.length === 0) {
-      throw new PatchError('hosts must be a non-empty array')
+    // Whole-replace needs an array; an EMPTY one is legal only when the record
+    // keeps a relay to dial (the route judges that, where the stored record is
+    // known): emptying a direct-only device's list would leave it with nothing
+    // to dial, which is a broken record, not an edit.
+    if (!Array.isArray(hosts)) {
+      throw new PatchError('hosts must be an array')
     }
     patch.hosts = hosts.map((entry) => {
       if (typeof entry !== 'string') throw new PatchError('hosts entries must be strings')
@@ -1885,6 +1887,15 @@ async function patchDevice(
   // port in the same request: without one, `portsFor` would derive 0 for each
   // new host and the store would refuse the write as `invalid-device` — true,
   // but it points an operator at the wrong field. Refuse it here, naming it.
+  if (patch.hosts !== undefined && patch.hosts.length === 0 && existing.relay === undefined) {
+    writeError(
+      res,
+      400,
+      'invalid-request',
+      'hosts must not be empty: this device has no relay, so it would have nothing to dial',
+    )
+    return
+  }
   if (
     existing.hosts.length === 0 &&
     existing.relay !== undefined &&
