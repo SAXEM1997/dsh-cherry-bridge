@@ -3178,12 +3178,28 @@ function relayReserveMs(hasRelay, dialBudgetMs, connectTimeoutMs) {
 //#region src/connection.ts
 /**
 * The relay dial's failure, in the pool's currency (#438): the ONE shared
-* verdict's message. A refused UPGRADE means the entry is grant-protected and
-* this plugin never presents a Cherry Cloud grant, so retrying cannot change
-* it; everything else is reachability.
+* verdict, with the KIND kept so the caller can latch a permanent refusal
+* (#445). `message` alone could not tell a grant refusal from reachability.
 */
+var RelayDialError = class extends Error {
+	verdict;
+	constructor(verdict) {
+		super(verdict.message);
+		this.name = "RelayDialError";
+		this.verdict = verdict;
+	}
+};
 function relayDialFailure(error, relay, socketFailure) {
-	return new Error(relayVerdict(error, relay, socketFailure).message);
+	return new RelayDialError(relayVerdict(error, relay, socketFailure));
+}
+/**
+* Whether two relay endpoints name the same entry. The latch is keyed by the
+* ENDPOINT, not the connection: `#learnEndpoints` may replace the record's
+* relay when the desktop starts self-hosting, and the new entry must get its
+* own probe (#445).
+*/
+function sameRelay(a, b) {
+	return a !== void 0 && b !== void 0 && a.origin === b.origin && a.targetId === b.targetId;
 }
 /**
 * The transport call the dial hands a socket to (see
@@ -3805,6 +3821,16 @@ var DeviceConnection = class {
 	*/
 	[CHANNEL_SEAM] = { connectSecureChannel };
 	#state = "offline";
+	/**
+	* The relay ENDPOINT that refused the upgrade with 401/403 (#445), not a
+	* boolean: `#learnEndpoints` can replace the record's relay when the desktop
+	* starts self-hosting, and the NEW entry deserves a probe. A boolean would
+	* keep suppressing the very remedy the verdict names. Cleared by an explicit
+	* close() or identity-mismatch (a new generation); NOT by the transient
+	* `offline` the failure itself emits, because that IS the retry the latch
+	* exists to suppress.
+	*/
+	#relayGrantRequiredFor;
 	#limits = { ...FALLBACK_LIMITS };
 	#running = false;
 	#epoch = 0;
@@ -3879,6 +3905,15 @@ var DeviceConnection = class {
 	}
 	get state() {
 		return this.#state;
+	}
+	/**
+	* True while the CURRENT relay is the endpoint that refused the upgrade with
+	* 401/403 on this connection (#445). `cherry_devices` and the settings page
+	* report it so an operator can see why the fallback is not being tried. A
+	* record whose relay changed no longer reports the old problem.
+	*/
+	get relayGrantRequired() {
+		return sameRelay(this.#relayGrantRequiredFor, this.record.relay);
 	}
 	/**
 	* TEST INJECTION ONLY: overrides the reconnect backoff computation for
@@ -4270,6 +4305,7 @@ var DeviceConnection = class {
 	async close() {
 		this.#running = false;
 		this.#epoch += 1;
+		this.#relayGrantRequiredFor = void 0;
 		for (const abort of [...this.#replayWaiters]) abort({ kind: "abandoned" });
 		this.#clearAllTimers();
 		this.#teardownLink();
@@ -4294,6 +4330,7 @@ var DeviceConnection = class {
 		if (error instanceof CancelledError) return;
 		if (error instanceof IdentityMismatchError) {
 			this.#running = false;
+			this.#relayGrantRequiredFor = void 0;
 			this.#setState("identity-mismatch");
 			console.error(`[cherry-remote] device ${this.record.deviceId}: ${error.message}; marked identity-mismatch and disconnected — re-pair the device`);
 			this.#cycle.reject(/* @__PURE__ */ new Error(`device ${this.record.deviceId}: identity mismatch`));
@@ -4390,24 +4427,30 @@ var DeviceConnection = class {
 		const relay = this.record.relay;
 		if (relay !== void 0) {
 			if (!this.#running || epoch !== this.#epoch) throw new CancelledError();
-			let link;
-			try {
-				link = await this.#dialRelay(relay, epoch);
-			} catch (error) {
-				if (error instanceof IdentityMismatchError || error instanceof CancelledError) throw error;
-				throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, error instanceof Error ? error : new Error(String(error)));
-			}
-			this.#link = link;
-			try {
-				await this.#handshake(link, epoch);
-				return;
-			} catch (error) {
-				if (error instanceof CancelledError || !this.#running || epoch !== this.#epoch) {
-					this.#teardownLink();
-					throw new CancelledError();
+			if (sameRelay(this.#relayGrantRequiredFor, relay)) {
+				const skipped = `relay ${clipText(relay.origin, 240)} is grant-protected and was not retried`;
+				lastError = this.record.hosts.length === 0 ? new Error(skipped) : /* @__PURE__ */ new Error(`${lastError.message}; ${skipped}`);
+			} else {
+				let link;
+				try {
+					link = await this.#dialRelay(relay, epoch);
+				} catch (error) {
+					if (error instanceof IdentityMismatchError || error instanceof CancelledError) throw error;
+					if (this.#running && epoch === this.#epoch && error instanceof RelayDialError && error.verdict.kind === "grant-required") this.#relayGrantRequiredFor = relay;
+					throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, error instanceof Error ? error : new Error(String(error)));
 				}
-				this.#teardownLink();
-				throw error instanceof Error ? error : new Error(String(error));
+				this.#link = link;
+				try {
+					await this.#handshake(link, epoch);
+					return;
+				} catch (error) {
+					if (error instanceof CancelledError || !this.#running || epoch !== this.#epoch) {
+						this.#teardownLink();
+						throw new CancelledError();
+					}
+					this.#teardownLink();
+					throw error instanceof Error ? error : new Error(String(error));
+				}
 			}
 		}
 		throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, lastError);
@@ -9619,9 +9662,11 @@ var CherryToolEngine = class {
 	*/
 	async #deviceView(record) {
 		let state = record.enabled ? "offline" : "disabled";
+		let relayProblem;
 		if (record.enabled) try {
 			const connection = this.#deps.connect(record.deviceId);
 			state = connection.state === "connecting" ? await connection.waitForSettled(this.#deps.deviceSettleWaitMs ?? 5e3) : connection.state;
+			if (connection.relayGrantRequired) relayProblem = "grant-required";
 		} catch (error) {
 			console.warn(`[cherry-remote] cherry_devices could not read the connection for ${record.deviceId}`, error);
 		}
@@ -9632,7 +9677,8 @@ var CherryToolEngine = class {
 			enabled: record.enabled,
 			hosts: record.hosts,
 			port: record.port,
-			forgottenHosts: record.forgottenHosts ?? []
+			forgottenHosts: record.forgottenHosts ?? [],
+			...relayProblem === void 0 ? {} : { relayProblem }
 		};
 	}
 	#agentsTool() {
@@ -15256,6 +15302,19 @@ function projectState(device, connect) {
 	}
 }
 /**
+* The relay latch as the settings page sees it (#445). A missing connection, a
+* disabled device or a pre-#445 stand-in all read as "not latched"; only a
+* connection that actually carries the flag reports the problem.
+*/
+function relayProblemOf(device, connect) {
+	if (!device.enabled) return void 0;
+	try {
+		return connect(device.deviceId).relayGrantRequired === true ? "grant-required" : void 0;
+	} catch {
+		return;
+	}
+}
+/**
 * Maps a pairing failure to the HTTP verdict; a local refusal is not a peer
 * failure. `invalid-payload` and `relay-grant-required` ride on 400 — the first
 * is this side's judgement of the PAYLOAD, the second is a judgement about the
@@ -15562,6 +15621,7 @@ function listDevices(res, route) {
 * per face is how a field ends up on one and not the others.
 */
 function deviceSummary(route, device) {
+	const relayProblem = relayProblemOf(device, route.deps.connect);
 	return {
 		deviceId: device.deviceId,
 		displayName: device.displayName,
@@ -15575,7 +15635,8 @@ function deviceSummary(route, device) {
 		...device.relay === void 0 ? {} : { relay: {
 			origin: device.relay.origin,
 			targetId: device.relay.targetId
-		} }
+		} },
+		...relayProblem === void 0 ? {} : { relayProblem }
 	};
 }
 /**

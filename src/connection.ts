@@ -31,17 +31,37 @@ import {
 import type { DeviceRecord } from './deviceStore.js'
 import { mergeAdvertisedEndpoints, mergeAdvertisedRelay } from './deviceStore.js'
 import { clipText, LOG_TEXT_MAX } from './text.js'
-import { relayVerdict } from './relay.js'
+import { RELAY_ORIGIN_MAX, relayVerdict } from './relay.js'
+import type { RelayVerdict } from './relay.js'
 
 
 /**
  * The relay dial's failure, in the pool's currency (#438): the ONE shared
- * verdict's message. A refused UPGRADE means the entry is grant-protected and
- * this plugin never presents a Cherry Cloud grant, so retrying cannot change
- * it; everything else is reachability.
+ * verdict, with the KIND kept so the caller can latch a permanent refusal
+ * (#445). `message` alone could not tell a grant refusal from reachability.
  */
+class RelayDialError extends Error {
+  readonly verdict: RelayVerdict
+
+  constructor(verdict: RelayVerdict) {
+    super(verdict.message)
+    this.name = 'RelayDialError'
+    this.verdict = verdict
+  }
+}
+
 function relayDialFailure(error: unknown, relay: RelayEndpoint, socketFailure: string | undefined): Error {
-  return new Error(relayVerdict(error, relay, socketFailure).message)
+  return new RelayDialError(relayVerdict(error, relay, socketFailure))
+}
+
+/**
+ * Whether two relay endpoints name the same entry. The latch is keyed by the
+ * ENDPOINT, not the connection: `#learnEndpoints` may replace the record's
+ * relay when the desktop starts self-hosting, and the new entry must get its
+ * own probe (#445).
+ */
+function sameRelay(a: RelayEndpoint | undefined, b: RelayEndpoint | undefined): boolean {
+  return a !== undefined && b !== undefined && a.origin === b.origin && a.targetId === b.targetId
 }
 
 /**
@@ -1077,6 +1097,16 @@ export class DeviceConnection {
   readonly [CHANNEL_SEAM] = { connectSecureChannel }
 
   #state: DeviceState = 'offline'
+  /**
+   * The relay ENDPOINT that refused the upgrade with 401/403 (#445), not a
+   * boolean: `#learnEndpoints` can replace the record's relay when the desktop
+   * starts self-hosting, and the NEW entry deserves a probe. A boolean would
+   * keep suppressing the very remedy the verdict names. Cleared by an explicit
+   * close() or identity-mismatch (a new generation); NOT by the transient
+   * `offline` the failure itself emits, because that IS the retry the latch
+   * exists to suppress.
+   */
+  #relayGrantRequiredFor: RelayEndpoint | undefined
   #limits: EffectiveLimits = { ...FALLBACK_LIMITS }
   #running = false
   #epoch = 0
@@ -1162,6 +1192,16 @@ export class DeviceConnection {
 
   get state(): DeviceState {
     return this.#state
+  }
+
+  /**
+   * True while the CURRENT relay is the endpoint that refused the upgrade with
+   * 401/403 on this connection (#445). `cherry_devices` and the settings page
+   * report it so an operator can see why the fallback is not being tried. A
+   * record whose relay changed no longer reports the old problem.
+   */
+  get relayGrantRequired(): boolean {
+    return sameRelay(this.#relayGrantRequiredFor, this.record.relay)
   }
 
   /**
@@ -1676,6 +1716,10 @@ export class DeviceConnection {
   async close(): Promise<void> {
     this.#running = false
     this.#epoch += 1
+    // An explicit teardown is a new generation: a later connect() may re-probe
+    // the relay. The TRANSIENT offline in #onAttemptFailed deliberately does
+    // NOT clear it (#445) — that is the retry the latch suppresses.
+    this.#relayGrantRequiredFor = undefined
     // Abort every parked replay wait first: this is the only reliable signal
     // they get — see #replayWaiters.
     for (const abort of [...this.#replayWaiters]) abort({ kind: 'abandoned' })
@@ -1717,6 +1761,7 @@ export class DeviceConnection {
 
     if (error instanceof IdentityMismatchError) {
       this.#running = false
+      this.#relayGrantRequiredFor = undefined
       this.#setState('identity-mismatch')
       // DELIBERATELY not clipped: this message is a COMPILE-TIME LITERAL
       // ("peer static key does not match the pinned desktopIdentity") with no
@@ -1948,31 +1993,58 @@ export class DeviceConnection {
     const relay = this.record.relay
     if (relay !== undefined) {
       if (!this.#running || epoch !== this.#epoch) throw new CancelledError()
-      let link: LiveLink
-      try {
-        link = await this.#dialRelay(relay, epoch)
-      } catch (error) {
-        if (error instanceof IdentityMismatchError || error instanceof CancelledError) throw error
-        // The relay is the LAST path: nothing follows it, so its failure ends
-        // the pass with the same §6 verdict a host walk produces, carrying the
-        // relay's own message so an operator sees why the fallback failed too.
-        throw new AllHostsUnreachableError(
-          this.record.deviceId,
-          this.record.hosts,
-          error instanceof Error ? error : new Error(String(error)),
-        )
-      }
-      this.#link = link
-      try {
-        await this.#handshake(link, epoch)
-        return
-      } catch (error) {
-        if (error instanceof CancelledError || !this.#running || epoch !== this.#epoch) {
-          this.#teardownLink()
-          throw new CancelledError()
+      if (sameRelay(this.#relayGrantRequiredFor, relay)) {
+        // LATCHED (#445): the entry already answered "not without a Cherry
+        // Cloud grant". Re-dialing cannot change that answer, so the fallback
+        // is skipped — the direct candidates above still ran, and a record
+        // with only a relay now fails fast instead of paying one rendezvous
+        // per backoff. The note rides the last direct error (or stands alone
+        // on a relay-only record) so the operator sees WHY.
+        const skipped =
+          `relay ${clipText(relay.origin, RELAY_ORIGIN_MAX)} is grant-protected and was not retried`
+        lastError =
+          this.record.hosts.length === 0
+            ? new Error(skipped)
+            : new Error(`${lastError.message}; ${skipped}`)
+      } else {
+        let link: LiveLink
+        try {
+          link = await this.#dialRelay(relay, epoch)
+        } catch (error) {
+          if (error instanceof IdentityMismatchError || error instanceof CancelledError) throw error
+          // A grant refusal is PERMANENT for this endpoint: latch it so the
+          // next attempt skips the relay (the direct path still dials). Only
+          // while this pass is still the live one: a close() that landed
+          // during the dial is a cancellation, not a verdict about the entry.
+          if (
+            this.#running &&
+            epoch === this.#epoch &&
+            error instanceof RelayDialError &&
+            error.verdict.kind === 'grant-required'
+          ) {
+            this.#relayGrantRequiredFor = relay
+          }
+          // The relay is the LAST path: nothing follows it, so its failure ends
+          // the pass with the same §6 verdict a host walk produces, carrying the
+          // relay's own message so an operator sees why the fallback failed too.
+          throw new AllHostsUnreachableError(
+            this.record.deviceId,
+            this.record.hosts,
+            error instanceof Error ? error : new Error(String(error)),
+          )
         }
-        this.#teardownLink()
-        throw error instanceof Error ? error : new Error(String(error))
+        this.#link = link
+        try {
+          await this.#handshake(link, epoch)
+          return
+        } catch (error) {
+          if (error instanceof CancelledError || !this.#running || epoch !== this.#epoch) {
+            this.#teardownLink()
+            throw new CancelledError()
+          }
+          this.#teardownLink()
+          throw error instanceof Error ? error : new Error(String(error))
+        }
       }
     }
 

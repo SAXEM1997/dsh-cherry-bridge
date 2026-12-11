@@ -3067,4 +3067,206 @@ describe('the relay path (issue #438)', () => {
       await relay.stop()
     }
   }, 20_000)
+
+  it('⑳h a grant-protected relay is dialed ONCE per connection, not on every reconnect', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      requireGrant: true,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts: [],
+        security: {},
+        ports: {},
+        port: 0,
+        relay: { origin: relay.origin, targetId },
+      })
+      const connection = makeConnection({
+        identity,
+        record,
+        wsOptions: insecureTlsOptions,
+        connectTimeoutMs: 300,
+        backoffInitialMs: 10,
+      })
+
+      // The FIRST attempt is the probe: the relay refuses the upgrade, and the
+      // verdict names the grant rather than mere unreachability.
+      await expect(connection.connect()).rejects.toThrow(/grant-protected/)
+      expect(relay.upgrades).toBe(1)
+      expect(connection.relayGrantRequired).toBe(true)
+
+      // A LATER attempt really runs (the state log is the proof; `rendezvous`
+      // staying at one could otherwise mean no attempt at all) and SKIPS the
+      // relay: the upgrade ledger does not move. This is the regression: the
+      // pool used to re-dial the entry on every backoff.
+      await vi.waitFor(
+        () => {
+          const attempts = consoleInfo.mock.calls.filter(([line]) =>
+            String(line).includes(`device ${record.deviceId} state: connecting`),
+          ).length
+          expect(attempts).toBeGreaterThanOrEqual(2)
+        },
+        { timeout: 2_000 },
+      )
+      await vi.waitFor(() => expect(connection.state).toBe('offline'), { timeout: 2_000 })
+      expect(relay.upgrades).toBe(1)
+      // The skip note is what tells an operator the relay was deliberately
+      // not retried, not merely unreachable.
+      await vi.waitFor(
+        () => {
+          const noted = consoleWarn.mock.calls.some(([line]) =>
+            String(line).includes('grant-protected and was not retried'),
+          )
+          expect(noted).toBe(true)
+        },
+        { timeout: 2_000 },
+      )
+      // An explicit close is a new generation: a later connect may re-probe.
+      await connection.close()
+      expect(connection.relayGrantRequired).toBe(false)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳i a relay that is merely DOWN is not latched: it connects once it comes up', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    // Reserve a port, close it, and point the record at it: the first attempt
+    // is a genuine reachability failure, not a grant refusal.
+    const probe = createServer()
+    const port = await new Promise<number>((resolve) => {
+      probe.listen(0, '127.0.0.1', () => resolve((probe.address() as AddressInfo).port))
+    })
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+    const record = recordFor(fakeInfo, {
+      hosts: [],
+      security: {},
+      ports: {},
+      port: 0,
+      relay: { origin: `https://127.0.0.1:${port}`, targetId },
+    })
+    const connection = makeConnection({
+      identity,
+      record,
+      wsOptions: insecureTlsOptions,
+      connectTimeoutMs: 300,
+      backoffInitialMs: 10,
+    })
+
+    await expect(connection.connect()).rejects.toThrow(/unreachable/)
+    expect(connection.relayGrantRequired).toBe(false)
+
+    // The SAME origin now comes up. A latch keyed on any failure would keep it
+    // dark forever; only a GRANT refusal is permanent (#445).
+    const relay = await startFakeRelay({
+      port,
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      await vi.waitFor(() => expect(connection.state).toBe('connected'), { timeout: 5_000 })
+      expect(relay.rendezvous).toBe(1)
+      expect(connection.relayGrantRequired).toBe(false)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳j a relay REPLACED by a new endpoint is probed again, not suppressed by the old latch', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    const grantRelay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      requireGrant: true,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    const openRelay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts: [],
+        security: {},
+        ports: {},
+        port: 0,
+        relay: { origin: grantRelay.origin, targetId },
+      })
+      const connection = makeConnection({
+        identity,
+        record,
+        wsOptions: insecureTlsOptions,
+        connectTimeoutMs: 300,
+        backoffInitialMs: 10,
+      })
+      await expect(connection.connect()).rejects.toThrow(/grant-protected/)
+      expect(connection.relayGrantRequired).toBe(true)
+      expect(grantRelay.upgrades).toBe(1)
+
+      // The desktop starts self-hosting and the next handshake advertises the
+      // NEW relay (#learnEndpoints replaces the record's endpoint). The latch
+      // names the OLD entry, so the new one gets its own probe.
+      record.relay = { origin: openRelay.origin, targetId }
+      await vi.waitFor(() => expect(connection.state).toBe('connected'), { timeout: 5_000 })
+      expect(openRelay.rendezvous).toBe(1)
+      expect(grantRelay.upgrades).toBe(1)
+      expect(connection.relayGrantRequired).toBe(false)
+    } finally {
+      await grantRelay.stop()
+      await openRelay.stop()
+    }
+  }, 20_000)
+
+  it('⑳k the latch clears when a later direct handshake reports an identity mismatch', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const other = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      requireGrant: true,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        hosts: [],
+        security: {},
+        ports: {},
+        port: 0,
+        relay: { origin: relay.origin, targetId },
+      })
+      const connection = makeConnection({
+        identity,
+        record,
+        wsOptions: insecureTlsOptions,
+        connectTimeoutMs: 300,
+        backoffInitialMs: 10,
+      })
+      await expect(connection.connect()).rejects.toThrow(/grant-protected/)
+      expect(connection.relayGrantRequired).toBe(true)
+
+      // A direct address appears, but it belongs to a DIFFERENT desktop: the
+      // handshake is the terminal identity verdict, and the latch is cleared
+      // with that generation.
+      record.hosts = [other.host]
+      record.security = { [other.host]: 'ws' }
+      record.ports = { [other.host]: other.port }
+      await vi.waitFor(() => expect(connection.state).toBe('identity-mismatch'), { timeout: 5_000 })
+      expect(connection.relayGrantRequired).toBe(false)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
 })

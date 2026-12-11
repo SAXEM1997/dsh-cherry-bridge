@@ -335,6 +335,13 @@ export function DeviceCard({ device, state, onSaved, onRemoved }: DeviceCardProp
         <p className="cherry-hint">{t('device.relay.only')}</p>
       )}
 
+      {/* A configured relay that stopped being tried needs the REASON on the
+          card: otherwise the endpoint looks healthy while the device stays
+          offline (#445). */}
+      {device.relayProblem === 'grant-required' && (
+        <p className="cherry-hint">{t('device.relay.grantRequired')}</p>
+      )}
+
       {mixedPorts && <p className="cherry-hint">{t('device.ports.hint')}</p>}
 
       {editor === 'rename' && (
