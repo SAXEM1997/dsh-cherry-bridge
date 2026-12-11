@@ -1111,6 +1111,14 @@ export class DeviceConnection {
   #running = false
   #epoch = 0
   #attempt = 0
+  /**
+   * The controller of the attempt in flight — a dial or its Noise handshake.
+   * `close()` aborts it: without this, a close that lands while a dial is
+   * awaiting can return a link after the lifecycle is down and run a full
+   * hello/authenticate against a connection the client has abandoned (#455).
+   * It cannot publish `connected`: #handshake's epoch gate runs first.
+   */
+  #attemptController: AbortController | undefined
   #cycle = defer<void>()
   #link: LiveLink | undefined
   #refreshFirstFailureAt: number | undefined
@@ -1716,6 +1724,10 @@ export class DeviceConnection {
   async close(): Promise<void> {
     this.#running = false
     this.#epoch += 1
+    // Abort the dial/handshake in flight BEFORE the link teardown: the epoch
+    // makes its handlers inert, but the socket and the secure-channel wait must
+    // also stop, or a late dial can commit a link after this close (#455).
+    this.#attemptController?.abort()
     // An explicit teardown is a new generation: a later connect() may re-probe
     // the relay. The TRANSIENT offline in #onAttemptFailed deliberately does
     // NOT clear it (#445) — that is the retry the latch suppresses.
@@ -1879,6 +1891,16 @@ export class DeviceConnection {
    * being blamed on one address.
    */
   async #establish(epoch: number): Promise<void> {
+    const attempt = new AbortController()
+    this.#attemptController = attempt
+    try {
+      await this.#establishAttempt(epoch, attempt)
+    } finally {
+      if (this.#attemptController === attempt) this.#attemptController = undefined
+    }
+  }
+
+  async #establishAttempt(epoch: number, attempt: AbortController): Promise<void> {
     this.#setState('connecting')
     // No candidates at all is the same §6 verdict as every candidate failing:
     // the operator must maintain the addresses. Reported through the same error
@@ -1935,20 +1957,27 @@ export class DeviceConnection {
           host,
           port,
           epoch,
+          attempt,
           Math.max(1, Math.floor(Math.min(this.#connectTimeoutMs, directRemaining))),
         )
       } catch (error) {
         if (error instanceof IdentityMismatchError) throw error
-        // A cancellation is not this ADDRESS's fault, so it neither marks it
-        // nor continues the pass. UNREACHABLE today — `#dial`'s AbortController
-        // is aborted only through `#teardownLink`, which needs `#link`, and
-        // `#link` is not committed until the dial returns — so this is a
-        // DEFENSIVE arm, not a pinned one: it keeps the rule true if the dial
-        // ever grows a close path, at the cost of two lines and no behaviour.
+        // A cancellation is the LIFECYCLE's, not this ADDRESS's fault, so it
+        // neither marks the host nor continues the pass. REACHABLE since #455:
+        // close() aborts the attempt controller, and #dial surfaces that as
+        // CancelledError (the ws-open race or the secure channel). F2-5d pins
+        // the non-demotion: a cancelled dial must not reorder the next pass.
         if (error instanceof CancelledError) throw error
         lastError = error instanceof Error ? error : new Error(String(error))
         this.#demotedHosts.add(host)
         continue
+      }
+      // The dial can resolve AFTER a close that landed while it was awaiting:
+      // the abort above should have stopped it, and this is the belt-and-braces
+      // check that never commits a link to a lifecycle that is already down.
+      if (!this.#running || epoch !== this.#epoch) {
+        link.close()
+        throw new CancelledError()
       }
       // Commit the link before the RPC handshake so every failure path below
       // tears it down through #teardownLink (business traffic is still gated
@@ -2009,7 +2038,7 @@ export class DeviceConnection {
       } else {
         let link: LiveLink
         try {
-          link = await this.#dialRelay(relay, epoch)
+          link = await this.#dialRelay(relay, epoch, attempt)
         } catch (error) {
           if (error instanceof IdentityMismatchError || error instanceof CancelledError) throw error
           // A grant refusal is PERMANENT for this endpoint: latch it so the
@@ -2032,6 +2061,10 @@ export class DeviceConnection {
             this.record.hosts,
             error instanceof Error ? error : new Error(String(error)),
           )
+        }
+        if (!this.#running || epoch !== this.#epoch) {
+          link.close()
+          throw new CancelledError()
         }
         this.#link = link
         try {
@@ -2072,7 +2105,20 @@ export class DeviceConnection {
     return [...untried, ...demoted]
   }
 
-  async #dial(host: string, port: number, epoch: number, timeoutMs = this.#connectTimeoutMs): Promise<LiveLink> {
+  async #dial(
+    host: string,
+    port: number,
+    epoch: number,
+    attempt: AbortController,
+    timeoutMs = this.#connectTimeoutMs,
+  ): Promise<LiveLink> {
+    // The LINK's own controller, aborted when the lifecycle closes (through the
+    // attempt) and by #teardownLink when THIS address fails. Kept separate from
+    // the attempt controller because a per-host hello failure tears down one
+    // link and then must still dial the remaining candidates in the same pass.
+    const controller = new AbortController()
+    if (attempt.signal.aborted) throw new CancelledError()
+    attempt.signal.addEventListener('abort', () => controller.abort(), { once: true })
     // (see {@link DeviceConnectionOptions.wsOptions} for TLS trust)
     // The URL comes from the SAME helper the pairing dial uses (issue #126):
     // it brackets bare IPv6 hosts (the archive's normalized form — splicing one
@@ -2084,15 +2130,23 @@ export class DeviceConnection {
       directEndpointUrl({ host, port, security: this.record.security?.[host] ?? 'ws' }),
       this.#wsOptions,
     )
-    const controller = new AbortController()
 
     let dead = false
     const opened = new Promise<void>((resolve) => ws.once('open', () => resolve()))
     const failure = new Promise<never>((_, reject) => {
       const timer = setTimeout(() => reject(new Error(`connect to ${host}:${port} timed out`)), timeoutMs)
-      ws.once('open', () => clearTimeout(timer))
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(new CancelledError())
+      }
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+      ws.once('open', () => {
+        clearTimeout(timer)
+        controller.signal.removeEventListener('abort', onAbort)
+      })
       ws.once('error', (error) => {
         clearTimeout(timer)
+        controller.signal.removeEventListener('abort', onAbort)
         reject(new Error(`host ${host}:${port} unreachable: ${error.message}`))
       })
     })
@@ -2141,6 +2195,12 @@ export class DeviceConnection {
       })
     } catch (error) {
       ws.terminate()
+      // The abort may land after the ws opened, in which case the transport
+      // surfaces it as an AbortError rather than the ws-open race's
+      // CancelledError. Classify it BEFORE the per-host arm, or a close would
+      // demote an address that never failed (and reorder the next cycle's
+      // dials).
+      if (controller.signal.aborted) throw new CancelledError()
       if (isPeerIdentityMismatch(error)) throw new IdentityMismatchError()
       throw error instanceof Error ? error : new Error(String(error))
     }
@@ -2179,11 +2239,16 @@ export class DeviceConnection {
    * the relay's own words — a grant-protected entry says so instead of reading
    * like a dead LAN address.
    */
-  async #dialRelay(relay: RelayEndpoint, epoch: number): Promise<LiveLink> {
+  async #dialRelay(relay: RelayEndpoint, epoch: number, attempt: AbortController): Promise<LiveLink> {
+    // The relay link's own controller, for the same reason as the direct dial:
+    // #teardownLink must be able to abort this link without poisoning the
+    // attempt controller the remaining candidates still need.
+    const controller = new AbortController()
+    if (attempt.signal.aborted) throw new CancelledError()
+    attempt.signal.addEventListener('abort', () => controller.abort(), { once: true })
     // One factory per attempt: it records the pre-open failure (e.g. a 401 from
     // a grant-protected entry) so the verdict can name the real cause.
     const createSocket = relaySocketFactory(this.#wsOptions ?? {})
-    const controller = new AbortController()
     let stream: Awaited<ReturnType<typeof connectRelayStream>>
     try {
       stream = await connectRelayStream(relay.targetId, {
@@ -2194,6 +2259,7 @@ export class DeviceConnection {
         timeoutMs: this.#connectTimeoutMs,
       })
     } catch (error) {
+      if (controller.signal.aborted) throw new CancelledError()
       throw relayDialFailure(error, relay, createSocket.lastFailure())
     }
 
@@ -2219,6 +2285,7 @@ export class DeviceConnection {
       })
     } catch (error) {
       void stream.close().catch(noop)
+      if (controller.signal.aborted) throw new CancelledError()
       if (isPeerIdentityMismatch(error)) throw new IdentityMismatchError()
       throw error instanceof Error ? error : new Error(String(error))
     }

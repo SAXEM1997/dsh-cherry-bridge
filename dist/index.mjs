@@ -3835,6 +3835,14 @@ var DeviceConnection = class {
 	#running = false;
 	#epoch = 0;
 	#attempt = 0;
+	/**
+	* The controller of the attempt in flight — a dial or its Noise handshake.
+	* `close()` aborts it: without this, a close that lands while a dial is
+	* awaiting can return a link after the lifecycle is down and run a full
+	* hello/authenticate against a connection the client has abandoned (#455).
+	* It cannot publish `connected`: #handshake's epoch gate runs first.
+	*/
+	#attemptController;
 	#cycle = defer();
 	#link;
 	#refreshFirstFailureAt;
@@ -4305,6 +4313,7 @@ var DeviceConnection = class {
 	async close() {
 		this.#running = false;
 		this.#epoch += 1;
+		this.#attemptController?.abort();
 		this.#relayGrantRequiredFor = void 0;
 		for (const abort of [...this.#replayWaiters]) abort({ kind: "abandoned" });
 		this.#clearAllTimers();
@@ -4388,6 +4397,15 @@ var DeviceConnection = class {
 	* being blamed on one address.
 	*/
 	async #establish(epoch) {
+		const attempt = new AbortController();
+		this.#attemptController = attempt;
+		try {
+			await this.#establishAttempt(epoch, attempt);
+		} finally {
+			if (this.#attemptController === attempt) this.#attemptController = void 0;
+		}
+	}
+	async #establishAttempt(epoch, attempt) {
 		this.#setState("connecting");
 		if (this.record.hosts.length === 0 && this.record.relay === void 0) throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, /* @__PURE__ */ new Error("the device record has no candidate hosts"));
 		let lastError = /* @__PURE__ */ new Error(`device ${this.record.deviceId}: all candidate hosts unreachable`);
@@ -4402,13 +4420,17 @@ var DeviceConnection = class {
 			let link;
 			try {
 				const port = this.record.ports?.[host] ?? this.record.port;
-				link = await this.#dial(host, port, epoch, Math.max(1, Math.floor(Math.min(this.#connectTimeoutMs, directRemaining))));
+				link = await this.#dial(host, port, epoch, attempt, Math.max(1, Math.floor(Math.min(this.#connectTimeoutMs, directRemaining))));
 			} catch (error) {
 				if (error instanceof IdentityMismatchError) throw error;
 				if (error instanceof CancelledError) throw error;
 				lastError = error instanceof Error ? error : new Error(String(error));
 				this.#demotedHosts.add(host);
 				continue;
+			}
+			if (!this.#running || epoch !== this.#epoch) {
+				link.close();
+				throw new CancelledError();
 			}
 			this.#link = link;
 			try {
@@ -4433,11 +4455,15 @@ var DeviceConnection = class {
 			} else {
 				let link;
 				try {
-					link = await this.#dialRelay(relay, epoch);
+					link = await this.#dialRelay(relay, epoch, attempt);
 				} catch (error) {
 					if (error instanceof IdentityMismatchError || error instanceof CancelledError) throw error;
 					if (this.#running && epoch === this.#epoch && error instanceof RelayDialError && error.verdict.kind === "grant-required") this.#relayGrantRequiredFor = relay;
 					throw new AllHostsUnreachableError(this.record.deviceId, this.record.hosts, error instanceof Error ? error : new Error(String(error)));
+				}
+				if (!this.#running || epoch !== this.#epoch) {
+					link.close();
+					throw new CancelledError();
 				}
 				this.#link = link;
 				try {
@@ -4473,20 +4499,31 @@ var DeviceConnection = class {
 		else untried.push(host);
 		return [...untried, ...demoted];
 	}
-	async #dial(host, port, epoch, timeoutMs = this.#connectTimeoutMs) {
+	async #dial(host, port, epoch, attempt, timeoutMs = this.#connectTimeoutMs) {
+		const controller = new AbortController();
+		if (attempt.signal.aborted) throw new CancelledError();
+		attempt.signal.addEventListener("abort", () => controller.abort(), { once: true });
 		const ws = new WebSocket(directEndpointUrl({
 			host,
 			port,
 			security: this.record.security?.[host] ?? "ws"
 		}), this.#wsOptions);
-		const controller = new AbortController();
 		let dead = false;
 		const opened = new Promise((resolve) => ws.once("open", () => resolve()));
 		const failure = new Promise((_, reject) => {
 			const timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`connect to ${host}:${port} timed out`)), timeoutMs);
-			ws.once("open", () => clearTimeout(timer));
+			const onAbort = () => {
+				clearTimeout(timer);
+				reject(new CancelledError());
+			};
+			controller.signal.addEventListener("abort", onAbort, { once: true });
+			ws.once("open", () => {
+				clearTimeout(timer);
+				controller.signal.removeEventListener("abort", onAbort);
+			});
 			ws.once("error", (error) => {
 				clearTimeout(timer);
+				controller.signal.removeEventListener("abort", onAbort);
 				reject(/* @__PURE__ */ new Error(`host ${host}:${port} unreachable: ${error.message}`));
 			});
 		});
@@ -4516,6 +4553,7 @@ var DeviceConnection = class {
 			});
 		} catch (error) {
 			ws.terminate();
+			if (controller.signal.aborted) throw new CancelledError();
 			if (isPeerIdentityMismatch(error)) throw new IdentityMismatchError();
 			throw error instanceof Error ? error : new Error(String(error));
 		}
@@ -4549,9 +4587,11 @@ var DeviceConnection = class {
 	* the relay's own words — a grant-protected entry says so instead of reading
 	* like a dead LAN address.
 	*/
-	async #dialRelay(relay, epoch) {
-		const createSocket = relaySocketFactory(this.#wsOptions ?? {});
+	async #dialRelay(relay, epoch, attempt) {
 		const controller = new AbortController();
+		if (attempt.signal.aborted) throw new CancelledError();
+		attempt.signal.addEventListener("abort", () => controller.abort(), { once: true });
+		const createSocket = relaySocketFactory(this.#wsOptions ?? {});
 		let stream;
 		try {
 			stream = await connectRelayStream(relay.targetId, {
@@ -4562,6 +4602,7 @@ var DeviceConnection = class {
 				timeoutMs: this.#connectTimeoutMs
 			});
 		} catch (error) {
+			if (controller.signal.aborted) throw new CancelledError();
 			throw relayDialFailure(error, relay, createSocket.lastFailure());
 		}
 		let dead = false;
@@ -4580,6 +4621,7 @@ var DeviceConnection = class {
 			});
 		} catch (error) {
 			stream.close().catch(noop$1);
+			if (controller.signal.aborted) throw new CancelledError();
 			if (isPeerIdentityMismatch(error)) throw new IdentityMismatchError();
 			throw error instanceof Error ? error : new Error(String(error));
 		}
