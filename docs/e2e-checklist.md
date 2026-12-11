@@ -759,7 +759,7 @@ Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是�
 | `cherry_pair` 贴这张二维码 | `paired`，返回的 `record.relay` = 该 origin/targetId，`hosts: []`、`port: 0` | 工具结果 |
 | 对这台 relay-only 设备直接 `cherry_send` | `connecting` 后 `connected`；消息送达 | 工具结果 + 桌面端会话 |
 | 桌面端把 relay 指到**官方**入口后重新配对 | 明确失败 `relay-grant-required`，文案含「self-host / 官方 App」，不是超时 | 工具错误 |
-| 官方入口的 URL 本身不可达（关掉 relay 进程）时配对 | `relay-unreachable`，naming the origin | 工具错误 |
+| 中继进程关掉后配对 | `relay-unreachable`，错误里带中继 origin | 工具错误 |
 | 先用直连配一次（v3 二维码），再在桌面端开 relay | 不需要重新配对：下一次握手学到 `relay`，`GET /devices` 出现「中继」行 | 设置页 / `GET /devices` |
 | 设置页 | relay-only 设备显示「中继 + origin」和「没有直接地址」提示；有直连地址的只显示中继行 | 设置页截图 |
 

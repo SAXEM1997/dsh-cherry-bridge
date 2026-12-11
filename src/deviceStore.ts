@@ -372,8 +372,10 @@ function assertValidRecord(disk: DeviceRecordOnDisk): DeviceRecord {
   // field, never the value. Before this it was the one unchecked record number.
   // 0 is the RELAY-ONLY record's explicit "no direct dial port" (#438): a device
   // paired through Cherry Relay has no host to carry a port, and a PATCH that
-  // adds the first host brings its own. Every other record needs a real port,
-  // because the value is also the fallback a new host's entry derives from.
+  // adds the first host must name a port with it (the settings page sends both
+  // on every save; a hosts-only PATCH here is refused). Every other record
+  // needs a real port, because the value is also the fallback a new host's
+  // entry derives from.
   const relayOnly = disk.hosts.length === 0 && disk.relay !== undefined
   if (
     typeof disk.port !== 'number' ||

@@ -866,19 +866,16 @@ function projectState(device: DeviceRecord, connect: (deviceId: string) => Conne
 
 /**
  * Maps a pairing failure to the HTTP verdict; a local refusal is not a peer
- * failure. `invalid-payload` and the two relay verdicts ride on 400: the first
- * is this side's judgement of the PAYLOAD, the other two are this side's
- * judgement of the CONNECTION PATH (a grant-protected entry we cannot present
- * a credential to, or a relay we could not reach), and neither is the peer
- * answering 5xx.
+ * failure. `invalid-payload` and `relay-grant-required` ride on 400 — the first
+ * is this side's judgement of the PAYLOAD, the second is a judgement about the
+ * ENTRY (it wants a credential we can never present, so the caller must change
+ * the desktop's configuration). `relay-unreachable` is REACHABILITY, the same
+ * class as a plain `unreachable` (502): nothing about the payload or the entry
+ * is wrong, and a retry at a later moment can succeed.
  */
 function pairingVerdict(error: unknown): { status: number; error: string; message: string } {
   if (error instanceof PairingError) {
-    if (
-      error.kind === 'invalid-payload' ||
-      error.kind === 'relay-grant-required' ||
-      error.kind === 'relay-unreachable'
-    ) {
+    if (error.kind === 'invalid-payload' || error.kind === 'relay-grant-required') {
       return { status: 400, error: error.kind, message: error.message }
     }
     return { status: 502, error: error.kind, message: error.message }

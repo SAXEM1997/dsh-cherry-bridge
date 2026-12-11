@@ -526,6 +526,13 @@ describe('pairWithPayload over a real loopback channel', () => {
     const identity = await createDeviceIdentity()
     const fakeInfo = await makeApprovingFake()
     const store = await makeStore()
+    // The relay is LIVE and would admit a dial: a zero on its ledger is the
+    // ordering proof, not a claim about an unreachable host.
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId: 'ab'.repeat(32),
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
 
     // 2.2.7 added QR v4 (relay agent). The desktop emits it only for a relay
     // path, always with `endpoints: []` plus a `relay`; the schema also admits
@@ -534,19 +541,64 @@ describe('pairWithPayload over a real loopback channel', () => {
     // payload pairs directly and the relay half is STORED as the fallback —
     // deleting the v4 arm of the schema union turns it into `invalid-payload`
     // at parse time.
-    const record = await pair({ identity, store, payload: v4PayloadFor(fakeInfo) })
+    try {
+      const record = await pair({
+        identity,
+        store,
+        payload: v4PayloadFor(fakeInfo, {
+          relay: { origin: relay.origin, targetId: 'ab'.repeat(32) },
+        }),
+        wsOptions: insecureTlsOptions,
+      })
 
-    expect(record.hosts).toEqual([fakeInfo.host])
-    expect(record.ports?.[fakeInfo.host]).toBe(fakeInfo.port)
-    expect(record.relay).toEqual({ origin: 'https://relay.example.com', targetId: 'ab'.repeat(32) })
-    expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(1)
-    // The v4-only keys are SCHEMA fields of this arm, never "unknown": warning
-    // about `relay` here would tell an operator to delete the field the peer
-    // just added.
-    const warned = consoleWarn.mock.calls.flat().map(String).join('\n')
-    expect(warned).not.toContain('relay')
-    expect(warned).not.toContain('endpoints')
+      expect(record.hosts).toEqual([fakeInfo.host])
+      expect(record.ports?.[fakeInfo.host]).toBe(fakeInfo.port)
+      expect(record.relay).toEqual({ origin: relay.origin, targetId: 'ab'.repeat(32) })
+      // DIRECT FIRST: the relay was never asked, even though it would have answered.
+      expect(relay.rendezvous).toBe(0)
+      expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(1)
+      // The v4-only keys are SCHEMA fields of this arm, never "unknown": warning
+      // about `relay` here would tell an operator to delete the field the peer
+      // just added.
+      const warned = consoleWarn.mock.calls.flat().map(String).join('\n')
+      expect(warned).not.toContain('relay')
+      expect(warned).not.toContain('endpoints')
+    } finally {
+      await relay.stop()
+    }
   }, 15_000)
+
+  it('⑰h records the port of the candidate that WON, not the first one dialed', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeApprovingFake()
+    const store = await makeStore()
+
+    // A reliable CLOSED port: bind an ephemeral one, learn it, close it. The
+    // walk then starts at a dead address and the second candidate wins, which
+    // is the only shape that can tell `port` apart from "the first entry".
+    const probe = createServer()
+    const closedPort = await new Promise<number>((resolve) => {
+      probe.listen(0, '127.0.0.2', () => resolve((probe.address() as AddressInfo).port))
+    })
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+
+    const payload = v4PayloadFor(fakeInfo, {
+      endpoints: [
+        { host: '127.0.0.2', port: closedPort, security: 'ws' },
+        { host: fakeInfo.host, port: fakeInfo.port, security: 'ws' },
+      ],
+      relay: undefined,
+    })
+
+    const record = await pair({ identity, store, payload })
+
+    expect(record.hosts).toEqual(['127.0.0.2', fakeInfo.host])
+    // The WINNER's port: the dead first entry's would be a record that never
+    // dials on a steady-state reconnect (#135).
+    expect(record.port).toBe(fakeInfo.port)
+    expect(record.ports?.[fakeInfo.host]).toBe(fakeInfo.port)
+    expect(fakeInfo.fake.methodCount('pairing.claim')).toBe(1)
+  }, 20_000)
 
   it('⑰e still warns about an unknown v4 key: the arm set is keyed per version', async () => {
     const identity = await createDeviceIdentity()

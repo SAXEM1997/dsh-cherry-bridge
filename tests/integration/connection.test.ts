@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
+import type { AddressInfo } from 'node:net'
 import type { ComponentLogger, Logger } from '@libp2p/interface'
 import {
   connectSecureChannel,
@@ -2830,6 +2831,59 @@ describe('the relay path (issue #438)', () => {
       // No address was invented for the relay-only record: it still has none.
       expect(record.hosts).toEqual([])
       expect(record.port).toBe(0)
+    } finally {
+      await relay.stop()
+    }
+  }, 20_000)
+
+  it('⑳b a relay-only record whose relay is DOWN says so, instead of blaming absent hosts', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    // A closed loopback port: a reliable "the relay is not there" without a peer.
+    const probe = createServer()
+    const closedPort = await new Promise<number>((resolve) => {
+      probe.listen(0, '127.0.0.1', () => resolve((probe.address() as AddressInfo).port))
+    })
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+
+    const record = recordFor(fakeInfo, {
+      hosts: [],
+      security: {},
+      ports: {},
+      port: 0,
+      relay: { origin: `https://127.0.0.1:${closedPort}`, targetId: 'ab'.repeat(32) },
+    })
+    const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions })
+
+    // The verdict must name the RELAY: "all candidate hosts unreachable" about a
+    // record with zero hosts would send an operator looking for an address error
+    // that cannot exist (#438).
+    await expect(connection.connect()).rejects.toThrow(/no direct address and the relay/)
+    await expect(connection.connect()).rejects.toThrow(/refused the connection|unreachable/)
+    expect(fakeInfo.fake.socketCount).toBe(0)
+  }, 20_000)
+
+  it('⑳c a record with a live host AND a live relay dials the host: the relay is the fallback', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake()
+    const targetId = 'ab'.repeat(32)
+    const relay = await startFakeRelay({
+      peerUrl: `ws://${fakeInfo.host}:${fakeInfo.port}`,
+      targetId,
+      tls: { key: readFileSync(RELAY_TLS_KEY), cert: readFileSync(RELAY_TLS_CERT) },
+    })
+    try {
+      const record = recordFor(fakeInfo, {
+        relay: { origin: relay.origin, targetId },
+      })
+      const connection = makeConnection({ identity, record, wsOptions: insecureTlsOptions })
+
+      await connection.connect()
+
+      expect(connection.state).toBe('connected')
+      // DIRECT FIRST: the relay ledger stays empty although it would have answered.
+      expect(relay.rendezvous).toBe(0)
+      expect(fakeInfo.fake.methodCount('connection.hello')).toBe(1)
     } finally {
       await relay.stop()
     }

@@ -39,16 +39,24 @@ import { clipText, LOG_TEXT_MAX } from './text.js'
  * entry is grant-protected, and this plugin never presents a Cherry Cloud
  * grant, so retrying cannot change it. Everything else is reachability.
  */
+/** The origin's cap in a relay verdict: pairing's `FAILURE_SEGMENT_MAX`, the one bound both faces share. */
+const RELAY_ORIGIN_MAX = 240
+
 function relayDialFailure(error: unknown, relay: RelayEndpoint, socketFailure: string | undefined): Error {
   const message = error instanceof Error ? error.message : String(error)
-  if (/\b40[13]\b/.test(socketFailure ?? '') || /\b40[13]\b/.test(message)) {
+  // The status line lives only in the SOCKET's own last error: the relay client
+  // words a refused upgrade generically, and raises its grant error solely when
+  // it was handed a grant — which this plugin never has (see `relayFailure` in
+  // src/pairing.ts for the same reading).
+  const origin = clipText(relay.origin, RELAY_ORIGIN_MAX)
+  if (/\b40[13]\b/.test(socketFailure ?? '')) {
     return new Error(
-      `relay ${relay.origin} refused the connection (HTTP 401/403): the entry is grant-protected ` +
+      `relay ${origin} refused the connection (HTTP 401/403): the entry is grant-protected ` +
         'and this plugin cannot present a Cherry Cloud access grant — self-host a relay and point ' +
         'the desktop at it, or pair from the official Cherry Studio app',
     )
   }
-  return new Error(`relay ${relay.origin} unreachable: ${message}`)
+  return new Error(`relay ${origin} unreachable: ${message}`)
 }
 
 /**
@@ -729,7 +737,12 @@ class AllHostsUnreachableError extends Error {
     readonly hosts: readonly string[],
     readonly lastError: Error,
   ) {
-    super(`all candidate hosts unreachable (last: ${lastError.message})`)
+    super(
+      hosts.length === 0
+        ? // A relay-only record has no host to blame: the relay WAS the path.
+          `no direct address and the relay could not connect (last: ${lastError.message})`
+        : `all candidate hosts unreachable (last: ${lastError.message})`,
+    )
     this.name = 'AllHostsUnreachableError'
     Object.setPrototypeOf(this, new.target.prototype)
   }

@@ -6,7 +6,7 @@ import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { RemoteSocketStream, connectSecureChannel, createDeviceIdentity, deviceIdentityId } from "@cherrystudio/remote-transport";
 import { createHash, randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import { RelayAccessGrantError, connectRelayStream } from "@cherrystudio/relay-client";
+import { connectRelayStream } from "@cherrystudio/relay-client";
 import { peerIdFromString } from "@libp2p/peer-id";
 /**
 * Adds the candidate addresses a peer ADVERTISED that this record does not
@@ -3150,10 +3150,13 @@ const MESSAGE_TEXT_MAX_CHARS = 32768;
 * entry is grant-protected, and this plugin never presents a Cherry Cloud
 * grant, so retrying cannot change it. Everything else is reachability.
 */
+/** The origin's cap in a relay verdict: pairing's `FAILURE_SEGMENT_MAX`, the one bound both faces share. */
+const RELAY_ORIGIN_MAX = 240;
 function relayDialFailure(error, relay, socketFailure) {
 	const message = error instanceof Error ? error.message : String(error);
-	if (/\b40[13]\b/.test(socketFailure ?? "") || /\b40[13]\b/.test(message)) return /* @__PURE__ */ new Error(`relay ${relay.origin} refused the connection (HTTP 401/403): the entry is grant-protected and this plugin cannot present a Cherry Cloud access grant — self-host a relay and point the desktop at it, or pair from the official Cherry Studio app`);
-	return /* @__PURE__ */ new Error(`relay ${relay.origin} unreachable: ${message}`);
+	const origin = clipText(relay.origin, RELAY_ORIGIN_MAX);
+	if (/\b40[13]\b/.test(socketFailure ?? "")) return /* @__PURE__ */ new Error(`relay ${origin} refused the connection (HTTP 401/403): the entry is grant-protected and this plugin cannot present a Cherry Cloud access grant — self-host a relay and point the desktop at it, or pair from the official Cherry Studio app`);
+	return /* @__PURE__ */ new Error(`relay ${origin} unreachable: ${message}`);
 }
 /**
 * The transport call the dial hands a socket to (see
@@ -3544,7 +3547,7 @@ var AllHostsUnreachableError = class extends Error {
 	hosts;
 	lastError;
 	constructor(deviceId, hosts, lastError) {
-		super(`all candidate hosts unreachable (last: ${lastError.message})`);
+		super(hosts.length === 0 ? `no direct address and the relay could not connect (last: ${lastError.message})` : `all candidate hosts unreachable (last: ${lastError.message})`);
 		this.deviceId = deviceId;
 		this.hosts = hosts;
 		this.lastError = lastError;
@@ -5385,12 +5388,20 @@ async function dialRelay(relay, identity, desktopIdentity, protocolVersions, tim
 * reachability. A channel failure AFTER `ready` keeps its `channel:` label —
 * the relay worked and the peer's identity/offer is what failed, which the
 * claim walk reports like any other candidate.
+*
+* The 401/403 is read off the SOCKET's own last error, never off the client's
+* message: `connectRelayStream` answers a refused upgrade with its generic
+* "Relay connection ended before ready", and its `RelayAccessGrantError` is
+* raised only when it was GIVEN a grant — which this plugin never is. The
+* adapter records the transport's wording (`relaySocketFactory.lastFailure`)
+* precisely because it is the one place the status line survives.
 */
 function relayFailure(error, relay, socketFailure) {
 	const message = error instanceof Error ? error.message : String(error);
-	if (error instanceof RelayAccessGrantError || /\b40[13]\b/.test(socketFailure ?? "") || /\b40[13]\b/.test(message)) return new PairingError("relay-grant-required", `the relay at ${relay.origin} refused the connection (HTTP 401/403): this entry is grant-protected, and this plugin cannot present a Cherry Cloud access grant. Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.`);
+	const origin = clipText(relay.origin, FAILURE_SEGMENT_MAX);
+	if (/\b40[13]\b/.test(socketFailure ?? "")) return new PairingError("relay-grant-required", `the relay at ${origin} refused the connection (HTTP 401/403): this entry is grant-protected, and this plugin cannot present a Cherry Cloud access grant. Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.`);
 	if (message.startsWith("channel:")) return error instanceof Error ? error : new Error(message);
-	return new PairingError("relay-unreachable", `relay ${relay.origin} unreachable: ${message}`);
+	return new PairingError("relay-unreachable", `relay ${origin} unreachable: ${message}`);
 }
 /** Destroys a temporary channel: client, Noise channel, socket, abort signal. */
 function destroy(temp) {
@@ -5456,9 +5467,12 @@ async function pairWithPayload(opts) {
 	report("connect");
 	const failures = [];
 	const targets = [...payload.candidates.map((candidate) => ({
+		kind: "direct",
+		port: candidate.port,
 		label: `${candidate.host}:${candidate.port}`,
 		dial: (timeoutMs) => dial(candidate, opts.identity, payload.desktopIdentity, offered, timeoutMs, opts.wsOptions)
 	})), ...payload.relay ? [{
+		kind: "relay",
 		label: `relay:${payload.relay.origin}`,
 		dial: (timeoutMs) => dialRelay(payload.relay, opts.identity, payload.desktopIdentity, offered, timeoutMs, opts.wsOptions)
 	}] : []];
@@ -5474,12 +5488,12 @@ async function pairWithPayload(opts) {
 		try {
 			temp = await target.dial(Math.min(connectTimeoutMs, remaining));
 		} catch (error) {
-			if (error instanceof PairingError) throw error;
+			if (target.kind === "relay" && error instanceof PairingError) throw error;
 			failures.push(failureSegment(label, error instanceof Error ? error.message : String(error)));
 			continue;
 		}
 		try {
-			approved = await claimAndAwait(temp.client, payload, offered, opts, report);
+			approved = await claimAndAwait(temp.client, payload, offered, opts, report, target);
 			destroy(temp);
 			break;
 		} catch (error) {
@@ -5498,7 +5512,7 @@ async function pairWithPayload(opts) {
 * deviceId, grants and token (ruling 3) — the claim receipt carries the code
 * and nothing else.
 */
-async function claimAndAwait(client, payload, protocolVersions, opts, onStatus) {
+async function claimAndAwait(client, payload, protocolVersions, opts, onStatus, target) {
 	const deviceName = (opts.name ?? hostname()).slice(0, DEVICE_NAME_MAX);
 	try {
 		await client.request("connection.hello", { protocolVersions: [...protocolVersions] });
@@ -5532,7 +5546,7 @@ async function claimAndAwait(client, payload, protocolVersions, opts, onStatus) 
 		}
 		if (result.status === "rejected") throw new PairingError("rejected", "the desktop rejected this pairing request — verify that the 6-digit code shown on the desktop side matches the code this harness displayed, then generate a fresh pairing payload and try again");
 		if (result.status === "expired") throw new PairingError("expired", "the pairing invitation has expired — regenerate the pairing code in Cherry Studio (the remote-access QR/payload) and retry");
-		if (result.status === "approved") return recordFrom(payload, result, deviceName);
+		if (result.status === "approved") return recordFrom(payload, result, deviceName, target);
 		if (Date.now() >= deadline) throw new PairingError("expired", "the pairing invitation expired while waiting for approval — regenerate the pairing code in Cherry Studio and retry");
 		await sleep$1(interval);
 	}
@@ -5558,19 +5572,19 @@ async function claimAndAwait(client, payload, protocolVersions, opts, onStatus) 
 * same URL instead of a plain `ws://`. Before that, #124 paired a TLS endpoint
 * and made it unreachable on every reconnect.
 */
-function recordFrom(payload, approved, deviceName) {
+function recordFrom(payload, approved, deviceName, winner) {
 	const grants = (approved.authorization?.grants ?? []).map((grant) => grant.domain).filter((domain) => domain === "agent");
 	if (grants.length === 0) throw new PairingError("rejected", "the desktop approved no agent capability for this device");
 	const tokenExpiresAt = Date.parse(approved.expiresAt);
 	if (!Number.isFinite(tokenExpiresAt)) throw new PairingError("rejected", `the desktop approved the pairing with an unreadable token expiry (${JSON.stringify(approved.expiresAt)}); re-pair the device`);
-	const winner = payload.candidates[0];
+	const port = winner?.port ?? payload.candidates[0]?.port ?? 0;
 	return {
 		schemaVersion: 4,
 		...payload.relay ? { relay: payload.relay } : {},
 		deviceId: approved.deviceId,
 		displayName: deviceName,
 		hosts: payload.candidates.map((candidate) => candidate.host),
-		port: winner?.port ?? 0,
+		port,
 		security: Object.fromEntries(payload.candidates.map((candidate) => [candidate.host, candidate.security])),
 		ports: Object.fromEntries(payload.candidates.map((candidate) => [candidate.host, candidate.port])),
 		desktopIdentity: payload.desktopIdentity,
@@ -11986,7 +12000,7 @@ var CherryToolEngine = class {
 	#pairTool() {
 		return defineCherryTool({
 			name: "cherry_pair",
-			description: "Pair this harness with a Cherry Studio desktop from its pairing information. The desktop shows only a QR CODE: scan it (WeChat, a browser) and paste the pairing information that page displays. The 6-digit `verificationCode` the desktop displays is returned so the user can confirm it matches. Every outcome is a RESULT, never an error: `status` is \"approved\" (with the new device id), or the terminal \"rejected\"/\"expired\" verdict, or this plugin's own \"invalid-payload\"/\"relay-only\"/\"unreachable\", or \"archive-quarantined\" when the device archive is unreadable and must be moved aside by hand. Pairing can take up to a minute — it waits for the user to approve on the desktop.",
+			description: "Pair this harness with a Cherry Studio desktop from its pairing information. The desktop shows only a QR CODE: scan it (WeChat, a browser) and paste the pairing information that page displays. The 6-digit `verificationCode` the desktop displays is returned so the user can confirm it matches. Every outcome is a RESULT, never an error: `status` is \"approved\" (with the new device id), or the terminal \"rejected\"/\"expired\" verdict, or this plugin's own \"invalid-payload\"/\"unreachable\", the relay verdicts \"relay-grant-required\"/\"relay-unreachable\", or \"archive-quarantined\" when the device archive is unreadable and must be moved aside by hand. Pairing can take up to a minute — it waits for the user to approve on the desktop.",
 			parameters: {
 				type: "object",
 				properties: {
@@ -15098,15 +15112,16 @@ function projectState(device, connect) {
 }
 /**
 * Maps a pairing failure to the HTTP verdict; a local refusal is not a peer
-* failure. `invalid-payload` and the two relay verdicts ride on 400: the first
-* is this side's judgement of the PAYLOAD, the other two are this side's
-* judgement of the CONNECTION PATH (a grant-protected entry we cannot present
-* a credential to, or a relay we could not reach), and neither is the peer
-* answering 5xx.
+* failure. `invalid-payload` and `relay-grant-required` ride on 400 — the first
+* is this side's judgement of the PAYLOAD, the second is a judgement about the
+* ENTRY (it wants a credential we can never present, so the caller must change
+* the desktop's configuration). `relay-unreachable` is REACHABILITY, the same
+* class as a plain `unreachable` (502): nothing about the payload or the entry
+* is wrong, and a retry at a later moment can succeed.
 */
 function pairingVerdict(error) {
 	if (error instanceof PairingError) {
-		if (error.kind === "invalid-payload" || error.kind === "relay-grant-required" || error.kind === "relay-unreachable") return {
+		if (error.kind === "invalid-payload" || error.kind === "relay-grant-required") return {
 			status: 400,
 			error: error.kind,
 			message: error.message

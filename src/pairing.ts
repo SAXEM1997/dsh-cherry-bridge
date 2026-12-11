@@ -738,23 +738,27 @@ async function dialRelay(
  * reachability. A channel failure AFTER `ready` keeps its `channel:` label —
  * the relay worked and the peer's identity/offer is what failed, which the
  * claim walk reports like any other candidate.
+ *
+ * The 401/403 is read off the SOCKET's own last error, never off the client's
+ * message: `connectRelayStream` answers a refused upgrade with its generic
+ * "Relay connection ended before ready", and its `RelayAccessGrantError` is
+ * raised only when it was GIVEN a grant — which this plugin never is. The
+ * adapter records the transport's wording (`relaySocketFactory.lastFailure`)
+ * precisely because it is the one place the status line survives.
  */
 function relayFailure(error: unknown, relay: RelayEndpoint, socketFailure: string | undefined): Error {
   const message = error instanceof Error ? error.message : String(error)
-  if (
-    error instanceof RelayAccessGrantError ||
-    /\b40[13]\b/.test(socketFailure ?? '') ||
-    /\b40[13]\b/.test(message)
-  ) {
+  const origin = clipText(relay.origin, FAILURE_SEGMENT_MAX)
+  if (/\b40[13]\b/.test(socketFailure ?? '')) {
     return new PairingError(
       'relay-grant-required',
-      `the relay at ${relay.origin} refused the connection (HTTP 401/403): this entry is ` +
+      `the relay at ${origin} refused the connection (HTTP 401/403): this entry is ` +
         'grant-protected, and this plugin cannot present a Cherry Cloud access grant. ' +
         'Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.',
     )
   }
   if (message.startsWith('channel:')) return error instanceof Error ? error : new Error(message)
-  return new PairingError('relay-unreachable', `relay ${relay.origin} unreachable: ${message}`)
+  return new PairingError('relay-unreachable', `relay ${origin} unreachable: ${message}`)
 }
 
 /** Destroys a temporary channel: client, Noise channel, socket, abort signal. */
@@ -773,6 +777,10 @@ function destroy(temp: TempChannel): void {
 interface DialTarget {
   /** Rendered into a failure segment; the operator-facing identity of this path. */
   label: string
+  /** Which path this is: only a RELAY verdict may end the walk (see the dial loop). */
+  kind: 'direct' | 'relay'
+  /** The direct candidate's port; the record's fallback when THIS path wins (#135). */
+  port?: number
   dial(timeoutMs: number): Promise<TempChannel>
 }
 
@@ -886,6 +894,8 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
   // relay first by construction.
   const targets: DialTarget[] = [
     ...payload.candidates.map((candidate) => ({
+      kind: 'direct' as const,
+      port: candidate.port,
       label: `${candidate.host}:${candidate.port}`,
       dial: (timeoutMs: number) =>
         dial(candidate, opts.identity, payload.desktopIdentity, offered, timeoutMs, opts.wsOptions),
@@ -893,6 +903,7 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
     ...(payload.relay
       ? [
           {
+            kind: 'relay' as const,
             label: `relay:${payload.relay.origin}`,
             dial: (timeoutMs: number) =>
               dialRelay(
@@ -909,6 +920,8 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
   ]
   // The approved record, set by the winner and written ONCE after the loop.
   let approved: DeviceRecord | undefined
+  // The target that actually won — its port is the record's fallback (#135).
+  let winner: DialTarget | undefined
   for (const target of targets) {
     const { label } = target
     const remaining = dialDeadline - performance.now()
@@ -927,15 +940,17 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
       // never outlive the deadline it was started under.
       temp = await target.dial(Math.min(connectTimeoutMs, remaining))
     } catch (error) {
-      // A relay verdict IS about the connection path, not about this address:
+      // A RELAY verdict IS about the connection path, not about this address:
       // it carries its own kind (grant-required / unreachable) and must reach
-      // the caller instead of dissolving into the generic walk.
-      if (error instanceof PairingError) throw error
+      // the caller instead of dissolving into the generic walk. A DIRECT path
+      // never ends the walk this way — one bad address must not skip the rest.
+      if (target.kind === 'relay' && error instanceof PairingError) throw error
       failures.push(failureSegment(label, error instanceof Error ? error.message : String(error)))
       continue
     }
     try {
-      approved = await claimAndAwait(temp.client, payload, offered, opts, report)
+      approved = await claimAndAwait(temp.client, payload, offered, opts, report, target)
+      winner = target
       destroy(temp)
       // Settled: stop walking. The ARCHIVE WRITE is deliberately outside this
       // per-candidate catch (below) — see the fall-through comment.
@@ -988,6 +1003,7 @@ async function claimAndAwait(
   protocolVersions: readonly number[],
   opts: PairWithPayloadOptions,
   onStatus: (stage: string) => void,
+  target: DialTarget | undefined,
 ): Promise<DeviceRecord> {
   const deviceName = (opts.name ?? hostname()).slice(0, DEVICE_NAME_MAX)
 
@@ -1053,7 +1069,7 @@ async function claimAndAwait(
       )
     }
     if (result.status === 'approved') {
-      return recordFrom(payload, result, deviceName)
+      return recordFrom(payload, result, deviceName, target)
     }
     // `pending`: the user has not acted yet. The local deadline is race
     // protection for a peer that never reaches a terminal state; the normal
@@ -1094,6 +1110,7 @@ function recordFrom(
   payload: PairingPayload,
   approved: Extract<GetResult, { status: 'approved' }>,
   deviceName: string,
+  winner: DialTarget | undefined,
 ): DeviceRecord {
   const grants = (approved.authorization?.grants ?? [])
     .map((grant) => grant.domain)
@@ -1121,7 +1138,10 @@ function recordFrom(
     )
   }
 
-  const winner = payload.candidates[0]
+  // The WINNER's port, not the first candidate's: a walk that started at a dead
+  // address still records the port that actually answered (#135). A relay-only
+  // win has no port to carry, so the first direct candidate's (or 0) stands.
+  const port = winner?.port ?? payload.candidates[0]?.port ?? 0
   return {
     schemaVersion: 4,
     // The invitation's relay is the device's fallback from the first connect on
@@ -1134,8 +1154,8 @@ function recordFrom(
     // The record-level fallback (issue #135). A relay-only invitation has NO
     // direct address, so the port is 0 — the archive's explicit "no dial port",
     // accepted by `assertValidRecord` only while `hosts` is empty and a `relay`
-    // exists (the first host a PATCH adds carries its own port).
-    port: winner?.port ?? 0,
+    // exists (a PATCH that adds the first host must name a port with it).
+    port,
     // One scheme and one port per host, from the very candidates the walk
     // dialed: both maps and `hosts` come from the same list, so they cannot
     // disagree.

@@ -119,7 +119,8 @@ export const TERMINAL_STAGES = [
   'expired',
   'unreachable',
   'invalid-payload',
-  'relay-only',
+  'relay-grant-required',
+  'relay-unreachable',
   'pairing-failed',
   'archive-quarantined',
 ] as const
@@ -158,8 +159,11 @@ export const STAGE_LABELS: Record<string, string> = {
   // The everyday failure: the desktop is off, asleep, or off the network.
   unreachable: dictionaries.zh['wizard.stage.unreachable']!,
   'invalid-payload': dictionaries.zh['wizard.stage.invalid-payload']!,
-  // Well-formed but unreachable from this build: the QR names only a relay.
-  'relay-only': dictionaries.zh['wizard.stage.relay-only']!,
+  // The official entry wants a Cherry Cloud grant this build cannot present;
+  // the remedy is a self-hosted relay (or the official app).
+  'relay-grant-required': dictionaries.zh['wizard.stage.relay-grant-required']!,
+  // Reachability, not a payload problem: the relay itself could not be dialed.
+  'relay-unreachable': dictionaries.zh['wizard.stage.relay-unreachable']!,
   // The plugin's own archive is unreadable: nothing here can fix it, and a
   // retry will fail identically until an operator moves the bad file aside.
   'archive-quarantined': dictionaries.zh['wizard.stage.archive-quarantined']!,
@@ -188,7 +192,8 @@ export const STAGE_KEYS: Record<string, string> = {
   expired: 'wizard.stage.expired',
   unreachable: 'wizard.stage.unreachable',
   'invalid-payload': 'wizard.stage.invalid-payload',
-  'relay-only': 'wizard.stage.relay-only',
+  'relay-grant-required': 'wizard.stage.relay-grant-required',
+  'relay-unreachable': 'wizard.stage.relay-unreachable',
   'archive-quarantined': 'wizard.stage.archive-quarantined',
 }
 
