@@ -14,6 +14,7 @@ import type { DeviceStore } from './deviceStore.js'
 import { failureReason, JsonRpcClient, JsonRpcRequestError } from './rpc/jsonRpcClient.js'
 import { toRemoteSocket } from './rpc/wsAdapter.js'
 import { boundedJoin, clipText } from './text.js'
+import { relayReserveMs, relayVerdict, RELAY_ORIGIN_MAX } from './relay.js'
 
 /**
  * The pairing half of the bridge (spec §3.3): turn the desktop's pairing
@@ -684,7 +685,12 @@ async function dialRelay(
   let timer: ReturnType<typeof setTimeout> | undefined
   const timedOut = new Promise<never>((_, reject) => {
     timer = setTimeout(
-      () => reject(new Error(`timeout: relay ${relay.origin} timed out`)),
+      () =>
+        reject(
+          new Error(
+            `timeout: relay ${clipText(relay.origin, RELAY_ORIGIN_MAX)} timed out`,
+          ),
+        ),
       timeoutMs,
     )
   })
@@ -748,17 +754,15 @@ async function dialRelay(
  */
 function relayFailure(error: unknown, relay: RelayEndpoint, socketFailure: string | undefined): Error {
   const message = error instanceof Error ? error.message : String(error)
-  const origin = clipText(relay.origin, FAILURE_SEGMENT_MAX)
-  if (/\b40[13]\b/.test(socketFailure ?? '')) {
-    return new PairingError(
-      'relay-grant-required',
-      `the relay at ${origin} refused the connection (HTTP 401/403): this entry is ` +
-        'grant-protected, and this plugin cannot present a Cherry Cloud access grant. ' +
-        'Self-host a relay and point the desktop at it, or pair from the official Cherry Studio app.',
-    )
-  }
+  // A channel failure AFTER `ready` keeps its `channel:` label — the relay
+  // worked and the peer's identity/offer is what failed, which the claim walk
+  // reports like any other candidate.
   if (message.startsWith('channel:')) return error instanceof Error ? error : new Error(message)
-  return new PairingError('relay-unreachable', `relay ${origin} unreachable: ${message}`)
+  const verdict = relayVerdict(error, relay, socketFailure)
+  return new PairingError(
+    verdict.kind === 'grant-required' ? 'relay-grant-required' : 'relay-unreachable',
+    verdict.message,
+  )
 }
 
 /** Destroys a temporary channel: client, Noise channel, socket, abort signal. */
@@ -885,6 +889,10 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
       ? opts.dialBudgetMs
       : DEFAULT_DIAL_BUDGET_MS
   const dialDeadline = performance.now() + dialBudgetMs
+  // The relay gets a RESERVED slice of the budget (#438 S4): a list of dead
+  // addresses must not be able to spend every millisecond before the only path
+  // that could still work is even tried.
+  const directDeadline = dialDeadline - relayReserveMs(payload.relay !== undefined, dialBudgetMs, connectTimeoutMs)
   report('connect')
 
   const failures: string[] = []
@@ -924,7 +932,10 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
   let winner: DialTarget | undefined
   for (const target of targets) {
     const { label } = target
-    const remaining = dialDeadline - performance.now()
+    // A DIRECT candidate runs against the reserved deadline; the relay is the
+    // path the reserve exists for, so it gets the full one.
+    const deadline = target.kind === 'relay' ? dialDeadline : directDeadline
+    const remaining = deadline - performance.now()
     if (remaining <= 0) {
       failures.push(
         failureSegment(
@@ -938,7 +949,10 @@ export async function pairWithPayload(opts: PairWithPayloadOptions): Promise<Dev
     try {
       // Clamped so the last attempt cannot OVERSHOOT the budget: a dial must
       // never outlive the deadline it was started under.
-      temp = await target.dial(Math.min(connectTimeoutMs, remaining))
+      // FLOORED: the budget is a `performance.now()` difference, so a fractional
+      // number reaches the dial. `connectRelayStream` validates its `timeoutMs`
+      // as a positive integer and refuses the dial outright otherwise.
+      temp = await target.dial(Math.max(1, Math.floor(Math.min(connectTimeoutMs, remaining))))
     } catch (error) {
       // A RELAY verdict IS about the connection path, not about this address:
       // it carries its own kind (grant-required / unreachable) and must reach

@@ -66,6 +66,8 @@ export interface FakeRelay {
   readonly connections: number
   /** Completed `pending` → `start` → `ready` handshakes. */
   readonly rendezvous: number
+  /** Terminate every live socket: a relay that dies MID-SESSION (#438). */
+  dropAll(): void
   stop(): Promise<void>
 }
 
@@ -268,6 +270,9 @@ export async function startFakeRelay(options: FakeRelayOptions): Promise<FakeRel
     },
     get rendezvous() {
       return rendezvous
+    },
+    dropAll() {
+      for (const client of wss.clients) client.terminate()
     },
     stop,
   }

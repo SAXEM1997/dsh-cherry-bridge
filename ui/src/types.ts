@@ -107,7 +107,8 @@ export type PairingPhase = 'idle' | 'submitting' | 'waiting' | 'done' | 'failed'
  * publishes after the 202: `POST /pair` returns immediately, so a failure is not
  * an HTTP status — it arrives as a `pairing-progress` frame whose `stage` is
  * `verdict.error` (src/httpApi.ts `startPairing`), and `PairingErrorKind` is
- * `invalid-payload | relay-only | rejected | expired | unreachable`. Every one of them must
+ * `invalid-payload | relay-grant-required | relay-unreachable | rejected |
+ * expired | unreachable`. Every one of them must
  * end the run, or the wizard sits in 'waiting' forever with a disabled submit
  * button. `pairing-failed` is the non-`PairingError` fallback verdict, and
  * `archive-quarantined` is the damaged-`devices.json` refusal — also a terminal

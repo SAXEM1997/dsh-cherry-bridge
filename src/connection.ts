@@ -31,6 +31,7 @@ import {
 import type { DeviceRecord } from './deviceStore.js'
 import { mergeAdvertisedEndpoints, mergeAdvertisedRelay } from './deviceStore.js'
 import { clipText, LOG_TEXT_MAX } from './text.js'
+import { relayVerdict } from './relay.js'
 
 
 /**
@@ -39,24 +40,9 @@ import { clipText, LOG_TEXT_MAX } from './text.js'
  * entry is grant-protected, and this plugin never presents a Cherry Cloud
  * grant, so retrying cannot change it. Everything else is reachability.
  */
-/** The origin's cap in a relay verdict: pairing's `FAILURE_SEGMENT_MAX`, the one bound both faces share. */
-const RELAY_ORIGIN_MAX = 240
-
+/** A relay dial's failure, worded by the ONE shared verdict (src/relay.ts). */
 function relayDialFailure(error: unknown, relay: RelayEndpoint, socketFailure: string | undefined): Error {
-  const message = error instanceof Error ? error.message : String(error)
-  // The status line lives only in the SOCKET's own last error: the relay client
-  // words a refused upgrade generically, and raises its grant error solely when
-  // it was handed a grant — which this plugin never has (see `relayFailure` in
-  // src/pairing.ts for the same reading).
-  const origin = clipText(relay.origin, RELAY_ORIGIN_MAX)
-  if (/\b40[13]\b/.test(socketFailure ?? '')) {
-    return new Error(
-      `relay ${origin} refused the connection (HTTP 401/403): the entry is grant-protected ` +
-        'and this plugin cannot present a Cherry Cloud access grant — self-host a relay and point ' +
-        'the desktop at it, or pair from the official Cherry Studio app',
-    )
-  }
-  return new Error(`relay ${origin} unreachable: ${message}`)
+  return new Error(relayVerdict(error, relay, socketFailure).message)
 }
 
 /**
@@ -1768,10 +1754,12 @@ export class DeviceConnection {
     // instead of just the last socket error. The backoff still retries — an
     // address that comes back needs no operator at all.
     const hint =
-      isAllHostsUnreachable(error)
+      isAllHostsUnreachable(error) && this.record.hosts.length > 0
         ? ' — all candidate addresses were unreachable; if the desktop moved, update ' +
           'them via the device card 地址维护 (address maintenance)'
-        : ''
+        : isAllHostsUnreachable(error)
+          ? ' — the relay was the only path for this device; check the relay and the desktop\'s relay settings'
+          : ''
     const detail = error instanceof Error ? error.message : String(error)
     console.warn(
       `[cherry-remote] device ${this.record.deviceId} offline ` +
@@ -1841,7 +1829,19 @@ export class DeviceConnection {
     }
 
     let lastError: Error = new Error(`device ${this.record.deviceId}: all candidate hosts unreachable`)
+    // ONE budget for the whole DIRECT phase when a relay is available (#438):
+    // a relay pays an extra hop, so a LAN address still goes first — but a long
+    // list of dead addresses must not starve the fallback by spending a full
+    // connect timeout PER HOST. The official app races the relay at 5 s; this
+    // bounds the direct phase to one connect timeout instead.
+    const directDeadline =
+      this.record.relay === undefined ? Number.POSITIVE_INFINITY : performance.now() + this.#connectTimeoutMs
     for (const host of this.#dialOrder()) {
+      const directRemaining = directDeadline - performance.now()
+      if (directRemaining <= 0) {
+        lastError = new Error(`device ${this.record.deviceId}: the direct dial budget was spent`)
+        break
+      }
       // CANCELLATION GATE, at the top of every candidate. `close()` bumps the
       // epoch and clears `#running`, so either check is enough — both are here
       // because they answer different halves of the same question ("is this
@@ -1911,10 +1911,11 @@ export class DeviceConnection {
     // never be preceded by it. A relay-only record reaches this point with an
     // empty host list, i.e. immediately.
     //
-    // This is where the official app's "direct first, relay after 5 s" becomes
-    // "direct first, relay after the direct walk": our direct walk is already
-    // bounded per candidate and as a whole (the pool's connect timeout), so a
-    // separate 5 s race would only spend the same time twice.
+    // The direct phase itself is bounded to ONE connect timeout when a relay
+    // exists (`directDeadline` above) — the official app races the relay at
+    // 5 s, we cap the whole direct walk instead, so a long list of stale
+    // addresses cannot hold the only path that still works behind a full
+    // timeout PER ADDRESS.
     const relay = this.record.relay
     if (relay !== undefined) {
       if (!this.#running || epoch !== this.#epoch) throw new CancelledError()
@@ -1970,7 +1971,7 @@ export class DeviceConnection {
     return [...untried, ...demoted]
   }
 
-  async #dial(host: string, port: number, epoch: number): Promise<LiveLink> {
+  async #dial(host: string, port: number, epoch: number, timeoutMs = this.#connectTimeoutMs): Promise<LiveLink> {
     // (see {@link DeviceConnectionOptions.wsOptions} for TLS trust)
     // The URL comes from the SAME helper the pairing dial uses (issue #126):
     // it brackets bare IPv6 hosts (the archive's normalized form — splicing one
@@ -1986,7 +1987,7 @@ export class DeviceConnection {
 
     const opened = new Promise<void>((resolve) => ws.once('open', () => resolve()))
     const failure = new Promise<never>((_, reject) => {
-      const timer = setTimeout(() => reject(new Error(`connect to ${host}:${port} timed out`)), this.#connectTimeoutMs)
+      const timer = setTimeout(() => reject(new Error(`connect to ${host}:${port} timed out`)), timeoutMs)
       ws.once('open', () => clearTimeout(timer))
       ws.once('error', (error) => {
         clearTimeout(timer)
@@ -2086,6 +2087,13 @@ export class DeviceConnection {
     } catch (error) {
       throw relayDialFailure(error, relay, createSocket.lastFailure())
     }
+
+    // THE RELAY LINK IS WATCHED LIKE A SOCKET (#438). The direct dial attaches
+    // its close/error listeners to the ws before the secure channel, and a relay
+    // link needs the same: without them a dead relay is noticed only by the next
+    // request or the heartbeat, so the pool would sit "online" for up to a full
+    // silence window and a tool would pay its timeout before the verdict.
+    stream.addEventListener('close', () => this.#onLinkLost(epoch, 'relay stream closed'))
 
     let channel: SecureChannel
     try {

@@ -756,7 +756,7 @@ Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是�
 | 步骤 | 期望 | 证据 |
 | --- | --- | --- |
 | 桌面端把连接方式设为「中继」→ 出二维码 | 二维码是 `v:4`、`endpoints: []`、带 `relay` | 桌面端界面（二维码内容不在协议里） |
-| `cherry_pair` 贴这张二维码 | `paired`，返回的 `record.relay` = 该 origin/targetId，`hosts: []`、`port: 0` | 工具结果 |
+| `cherry_pair` 贴这张二维码 | `approved`，返回的 `record.relay` = 该 origin/targetId，`hosts: []`、`port: 0` | 工具结果 |
 | 对这台 relay-only 设备直接 `cherry_send` | `connecting` 后 `connected`；消息送达 | 工具结果 + 桌面端会话 |
 | 桌面端把 relay 指到**官方**入口后重新配对 | 明确失败 `relay-grant-required`，文案含「self-host / 官方 App」，不是超时 | 工具错误 |
 | 中继进程关掉后配对 | `relay-unreachable`，错误里带中继 origin | 工具错误 |
