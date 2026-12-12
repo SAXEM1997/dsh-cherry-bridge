@@ -25,6 +25,24 @@ optional `relay` on `connection.endpoints` — so a 0.10.0 client still speaks t
 2.2.8 desktop. Sections written before this convention do not carry the line;
 both READMEs state the same range for readers who never open this file.
 
+## v0.7.1 (2026-12-12)
+
+**中文**
+
+0.7.1 适配 DSH 0.3.0-rc.1：工具注册改用宿主新的 registry，设置页切到 React 19 工具链，并核对了 subagent/cwd 接缝；Cherry Studio 桌面端兼容范围不变。
+
+- #460 适配 DSH 0.3.0 的工具注册表：16 个 `cherry_*` 工具与 scope 改走 `ctx.tools.include` 的 registry；`engines.dsh` 放宽到 `>=0.2.2-rc.1 <0.4.0-0`。
+- #462 设置页改用 React 19 工具链；`lib/client.js` 字节不变（React 仍 external）。
+- #464 核对 subagent/cwd 接缝：0.3.0 的 `SubagentActivationSpec` 仍带 `cwd`，移除的是宿主自己的 `dsh-tool-subagent` 参数。
+
+**English**
+
+0.7.1 adapts the plugin to DSH 0.3.0-rc.1: the tool registry uses the host's new registry, the settings page runs on the React 19 toolchain, and the subagent/cwd seam is verified. The Cherry Studio desktop compatibility range is unchanged.
+
+- #460 adapt the tool registry to DSH 0.3.0: the sixteen `cherry_*` tools and the scope subsystem use `ctx.tools.include`'s registry; `engines.dsh` widens to `>=0.2.2-rc.1 <0.4.0-0`.
+- #462 run the settings page on React 19; `lib/client.js` is byte-identical (React stays external).
+- #464 verify the subagent/cwd seam: 0.3.0's `SubagentActivationSpec` still carries `cwd`; the removal is the host's own `dsh-tool-subagent` parameter.
+
 ## v0.7.0 (2026-12-12)
 
 **中文**
