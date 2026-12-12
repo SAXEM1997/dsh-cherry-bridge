@@ -25,6 +25,42 @@ optional `relay` on `connection.endpoints` — so a 0.10.0 client still speaks t
 2.2.8 desktop. Sections written before this convention do not carry the line;
 both READMEs state the same range for readers who never open this file.
 
+## v0.7.0 (2026-12-12)
+
+**中文**
+
+本版把 Cherry Relay 从「只接受 v4 配对码」推进到可拨号：直连全部失败后（或记录只有中继时）经中继建立连接，保存并在握手中学习 relay 端点，relay-only 记录也能编辑；中继以 401/403 拒绝后每个连接只探测一次，设置页在实时 `device-state` 帧上显示该状态。交互表单（桌面 2.2.8 起）支持 `submit`，并把表单、工具名与 `hasForm` 投影给模型。修复了中继拨号的直连预算、relay-only 编辑，以及 `close()` 后 late dial 仍会完成握手的问题。工具集合仍为 16 个；配置只新增可选的 relay 字段；协议 pin 仍为 0.13.0 / 0.3.0，兼容范围 2.1.4 – 2.2.8（中继需 2.2.7+，交互表单需 2.2.8）。
+
+**变更**
+
+- #442 中继拨号：直连全部失败后经 Cherry Relay 建链，保存并学习 relay 端点；relay-only 记录可直接拨号（新增 `@cherrystudio/relay-client@0.1.0`）。
+- #443 中继裁决统一、直连阶段有界、relay 链路按 socket 监视。
+- #444 直连预算只覆盖已准入的拨号；relay-only 记录可编辑地址。
+- #446 交互表单：`cherry_respond` 支持 `submit`，`cherry_interactions` 投影 `form` / `toolName` / `hasForm`（2.2.8 起）。
+- #447 被 401/403 拒绝的中继每个连接只探测一次，不再每次重连都重试。
+- #449 设置页在实时 `device-state` 帧上显示中继被拒状态。
+- #451 PATCH 的 `device-state` 帧同样携带该状态。
+- #453 E2E 清单写明清除中继提示所需的设置页操作。
+- #456 E2E 清单删除 relay 行中不成立的「直连仍可用」。
+- #457 `close()` 中止在途拨号：不再在关闭后完成握手/认证。
+
+**English**
+
+This release takes Cherry Relay from "accepts a v4 invitation" to a working path: when every direct candidate fails (or the record has only a relay), the plugin connects through the relay, stores and learns the relay endpoint on each handshake, and a relay-only record can be edited; a relay refused with 401/403 is probed once per connection, and the settings page shows that state on live `device-state` frames. Interaction forms (desktop 2.2.8+) support `submit` and project the form, tool name and `hasForm` to the model. It fixes the relay dial's direct-phase budget, relay-only editing, and a late dial completing its handshake after `close()`. The tool set remains 16; configuration only gains the optional relay field; the protocol pins stay 0.13.0 / 0.3.0 and the verified range is 2.1.4 – 2.2.8 (relay needs 2.2.7+, forms need 2.2.8).
+
+**变更 / Changes**
+
+- #442 Relay dialing: when every direct candidate fails, connect through Cherry Relay; store and learn the relay endpoint; a relay-only record dials directly (adds `@cherrystudio/relay-client@0.1.0`).
+- #443 One relay verdict for both faces, a bounded direct phase, and a relay link watched like a socket.
+- #444 The direct budget covers only admitted dials; a relay-only record can edit its addresses.
+- #446 Interaction forms: `cherry_respond` supports `submit`; `cherry_interactions` projects `form` / `toolName` / `hasForm` (2.2.8+).
+- #447 A relay refused with 401/403 is probed once per connection, not on every reconnect.
+- #449 The settings page shows the relay refusal on live `device-state` frames.
+- #451 The PATCH `device-state` frame carries the same state.
+- #453 The E2E checklist names the settings action that clears the relay hint.
+- #456 The E2E checklist drops the impossible "direct still works" claim from the relay row.
+- #457 `close()` aborts the in-flight dial: no handshake/authenticate completes after close.
+
 ## v0.6.0 (2026-12-11)
 
 **中文**
