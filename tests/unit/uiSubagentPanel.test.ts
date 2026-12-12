@@ -444,6 +444,9 @@ describe('③ a save is a read-modify-write, locked on what was read', () => {
     }
     renderPanel(client)
     const agent = (await screen.findByLabelText('目标 agent')) as HTMLSelectElement
+    // The option list settles asynchronously (React 19); a change before it
+    // lands would select nothing and make the conflict assertion meaningless.
+    await screen.findByRole('option', { name: 'Cherry Nine（agent-9）' })
     fireEvent.change(agent, { target: { value: 'agent-9' } })
     fireEvent.click(screen.getByRole('button', { name: '保存子智能体配置' }))
 
@@ -721,7 +724,10 @@ describe('⑦ the three target fields are drop-downs with names', () => {
     const client = stubClient(READY)
     renderPanel(client)
     const select = (await screen.findByLabelText('目标 agent')) as HTMLSelectElement
-    // The NAME is what the operator reads; the id is what is stored.
+    // The NAME is what the operator reads; the id is what is stored. Under
+    // React 19 the candidate list settles after the select is in the DOM, so
+    // wait for the option before changing the value.
+    await screen.findByRole('option', { name: 'Cherry Nine（agent-9）' })
     expect(screen.getByRole('option', { name: 'Cherry Nine（agent-9）' })).toBeDefined()
     fireEvent.change(select, { target: { value: 'agent-9' } })
     expect(select.value).toBe('agent-9')
@@ -806,6 +812,9 @@ describe('⑦ the three target fields are drop-downs with names', () => {
     const problem = { code: 'device-unavailable', message: 'device "desk-1" is offline, not connected' }
     renderPanel(stubClient(READY, async () => ({ problem })))
     const agent = (await screen.findByLabelText('目标 agent')) as HTMLSelectElement
+    // The failed read is applied in a later effect; wait for its verdict before
+    // asserting the select it leaves behind.
+    await screen.findByText('目标设备当前不可用，请先连接再选择。')
     // #261's unknown option: the value is still selectable, so the form neither
     // blanks nor forgets it — a failed READ is not a decision to erase anything.
     expect(agent.value).toBe('agent-7')
@@ -937,6 +946,9 @@ describe('⑧ the system workspace radio tells the truth about the peer', () => 
     // failure point is pushed somewhere the operator is not looking.
     renderPanel(stubClient(READY, async () => ({ agents: CANDIDATES.agents as never, workspaces: [], systemWorkspace: false })))
     const radio = (await screen.findByLabelText('系统工作区')) as HTMLInputElement
+    // The candidate source answers after the radio is in the DOM; the disabled
+    // fact arrives with it.
+    await screen.findByText('这台桌面不支持系统工作区，请选一个已注册的工作区。')
     expect(radio.disabled).toBe(true)
     expect(screen.getByText('这台桌面不支持系统工作区，请选一个已注册的工作区。')).toBeDefined()
     // Saving is NOT blocked: an offline device cannot be judged, and a refusal to
@@ -1096,6 +1108,9 @@ describe('⑪ #426 the delegation default model', () => {
     client.models = async () => MODELS
     renderPanel(client, DEVICES)
     const select = (await screen.findByLabelText('委派默认模型')) as HTMLSelectElement
+    // The model list settles asynchronously (React 19); the stored pair and the
+    // other options arrive together, so wait for the option too.
+    await screen.findByRole('option', { name: 'Model Two' })
     // The stored pair is what the form shows — not the blank default.
     await waitFor(() => expect(select.value).toBe(JSON.stringify(['p-1', 'm-1'])))
     fireEvent.change(select, { target: { value: JSON.stringify(['p-2', 'm-2']) } })
