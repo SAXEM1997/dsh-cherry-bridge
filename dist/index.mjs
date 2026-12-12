@@ -8728,9 +8728,9 @@ function cherryScopeToolNames(toolName = CHERRY_SUBAGENT_TOOL_DEFAULT) {
 * (`src` is published on purpose, see AGENTS.md → Build facts), so they are a
 * compatibility commitment — which is why this seam is kept minimal.
 */
-function registerCherryToolsWithEngine(ctx, deps, options = {}, shared = void 0, visibleFor) {
+function registerCherryToolsWithEngine(ctx, deps, options = {}, shared = void 0, visibleFor, registry) {
 	const tools = ctx.tools;
-	if (tools === void 0) {
+	if (tools === void 0 && registry === void 0) {
 		console.warn("[cherry-remote] ctx.tools is unavailable; the cherry_* tools were not registered");
 		return {
 			dispose: () => {},
@@ -8738,6 +8738,17 @@ function registerCherryToolsWithEngine(ctx, deps, options = {}, shared = void 0,
 		};
 	}
 	const engine = shared ?? new CherryToolEngine(deps, options);
+	const definitions = engine.definitions();
+	if (registry !== void 0) {
+		const disposers = definitions.map((definition) => registry.register(definition));
+		return {
+			engine,
+			dispose: () => {
+				for (const dispose of disposers) dispose();
+			}
+		};
+	}
+	const toolService = tools;
 	const registration = visibleFor === void 0 ? void 0 : { when: (context) => {
 		try {
 			return visibleFor(context.agent);
@@ -8745,7 +8756,7 @@ function registerCherryToolsWithEngine(ctx, deps, options = {}, shared = void 0,
 			return false;
 		}
 	} };
-	const disposers = engine.definitions().map((definition) => registration === void 0 ? tools.register(definition) : tools.register(definition, registration));
+	const disposers = definitions.map((definition) => registration === void 0 ? toolService.register(definition) : toolService.register(definition, registration));
 	return {
 		engine,
 		dispose: () => {
@@ -14576,18 +14587,23 @@ function createSubagentHost(parts) {
 			* @returns the tool's disposer, or the reason there is none.
 			*/
 			const registerTool = (service) => {
-				if (tools === void 0) return { problem: { code: "no-tools-service" } };
+				const registry = parts.registry;
+				if (registry === void 0 && tools === void 0) return { problem: { code: "no-tools-service" } };
+				const toolService = tools;
 				const startActivation = service.startActivation;
 				if (typeof startActivation !== "function") return { problem: { code: "no-start-activation" } };
-				if (allowedFor !== void 0 && typeof tools.resolve !== "function") return { problem: { code: "no-step-condition" } };
+				if (registry === void 0 && allowedFor !== void 0) {
+					if (typeof toolService.resolve !== "function") return { problem: { code: "no-step-condition" } };
+				}
 				const definition = createCherrySubagentTool({
 					toolName: resolution.config.toolName,
 					providerName: resolution.config.providerName,
 					resolveDevice: (cwd) => resolveTargetDevice(resolution.config.target, resolution.config.routes, cwd),
 					startActivation: (spec) => startActivation.call(service, spec)
 				});
-				if (allowedFor === void 0) return { release: tools.register(definition) };
-				return { release: tools.register(definition, { when: (context) => {
+				if (registry !== void 0) return { release: registry.register(definition) };
+				if (allowedFor === void 0) return { release: toolService.register(definition) };
+				return { release: toolService.register(definition, { when: (context) => {
 					try {
 						return allowedFor(context.agent.id);
 					} catch (error) {
@@ -14701,8 +14717,8 @@ function createSubagentHost(parts) {
 const EFFECT_LABEL = "cherry-remote.tool-scope()";
 /** The neutral waiting wording: `pending` must never read as "the host refuses". */
 const PENDING_REASON = "等待宿主注入 agents / workspaceRegistry";
-/** `ready` for the step-time path: `register` + `resolve` are the whole contract. */
-const WHEN_READY_REASON = "宿主支持步骤级 when（tools.resolve）；按每个模型步骤判定可见性";
+/** `ready` for either seam: 0.2.x `resolve` or 0.3.0 `include`. */
+const READY_REASON = "宿主支持按 Agent 的工具可见性（0.2.x 的步骤级 when / tools.resolve，或 0.3.0 的 tools.include）";
 /** Reported after a released mount: neutral, never a stale `ready`. */
 const RELEASED_REASON = "作用域挂载已释放";
 /** The two dependency keys this subsystem gates on. They enter ONE `inject` call. */
@@ -14763,13 +14779,13 @@ function createToolScopeHost(deps) {
 			capable: false,
 			reason: UNSUPPORTED_REASON("tools.register")
 		};
-		if (typeof tools.resolve !== "function") return {
+		if (typeof tools.include !== "function" && typeof tools.resolve !== "function") return {
 			capable: false,
-			reason: UNSUPPORTED_REASON("tools.resolve（需要 dsh-tools ≥ 0.2.2-alpha.2 / 插件 engines.dsh ≥ 0.2.2-rc.1）")
+			reason: UNSUPPORTED_REASON("tools.include / tools.resolve（需要 dsh-tools ≥ 0.3.0-rc.1 的 include，或 0.2.2-rc.1 的 resolve）")
 		};
 		return {
 			capable: true,
-			reason: WHEN_READY_REASON
+			reason: READY_REASON
 		};
 	}
 	function UNSUPPORTED_REASON(missing) {
@@ -14787,7 +14803,7 @@ function createToolScopeHost(deps) {
 			...cwd === void 0 ? {} : { cwd }
 		};
 	}
-	function liveAgents(state) {
+	function rawAgents(state) {
 		const service = state.agents;
 		const list = service?.list;
 		if (typeof list !== "function") return [];
@@ -14798,8 +14814,20 @@ function createToolScopeHost(deps) {
 			log("[cherry-remote] agents.list() 抛出；本轮按“没有 live agent”处理", error);
 			return [];
 		}
-		if (!Array.isArray(raw)) return [];
-		return raw.map((entry) => projectAgent(entry)).filter((agent) => agent !== void 0);
+		return Array.isArray(raw) ? raw : [];
+	}
+	function liveAgents(state) {
+		return rawAgents(state).map((entry) => projectAgent(entry)).filter((agent) => agent !== void 0);
+	}
+	/**
+	* The 0.3.0 write: hand every live agent to the registry through the SAME
+	* predicate the old path passed as `when`.
+	*/
+	function applyAgents(state, visibleFor) {
+		if (deps.applyToAgents === void 0) return;
+		const agents = rawAgents(state);
+		if (agents.length === 0) return;
+		deps.applyToAgents(agents, visibleFor);
 	}
 	/**
 	* There is no layer to install, no agent lifecycle to follow and no recheck
@@ -14815,28 +14843,31 @@ function createToolScopeHost(deps) {
 		scope.setHost({
 			state: "ready",
 			capable: true,
-			reason: WHEN_READY_REASON
+			reason: READY_REASON
 		});
 		const state = {
 			tornDown: false,
 			agents: agentCtx.agents,
 			registry: agentCtx.workspaceRegistry,
 			releaseRegistrations: void 0,
+			visibleFor: void 0,
+			releaseEvents: void 0,
 			teardown: () => {}
 		};
 		state.teardown = () => teardownEffect(state);
+		const visibleFor = (raw) => {
+			const agent = projectAgent(raw);
+			if (agent === void 0) return false;
+			try {
+				return scope.visibleForAgent(agent);
+			} catch (error) {
+				log("[cherry-remote] 步骤级作用域判定抛错；本步按不可见处理", error);
+				return false;
+			}
+		};
 		let release;
 		try {
-			release = deps.registerTools((raw) => {
-				const agent = projectAgent(raw);
-				if (agent === void 0) return false;
-				try {
-					return scope.visibleForAgent(agent);
-				} catch (error) {
-					log("[cherry-remote] 步骤级作用域判定抛错；本步按不可见处理", error);
-					return false;
-				}
-			});
+			release = deps.registerTools(visibleFor);
 		} catch (error) {
 			state.tornDown = true;
 			scope.setHost({
@@ -14848,6 +14879,21 @@ function createToolScopeHost(deps) {
 			return state.teardown;
 		}
 		state.releaseRegistrations = release;
+		state.visibleFor = visibleFor;
+		if (deps.applyToAgents !== void 0) {
+			applyAgents(state, visibleFor);
+			const offs = [];
+			const applyOne = (payload) => {
+				if (payload !== void 0) deps.applyToAgents?.([payload], visibleFor);
+			};
+			offs.push(agentCtx.on?.("agent/created", applyOne) ?? (() => {}));
+			offs.push(agentCtx.on?.("agent-preset/selected", applyOne) ?? (() => {}));
+			state.releaseEvents = () => {
+				for (const off of offs.splice(0)) try {
+					off();
+				} catch {}
+			};
+		}
 		current = state;
 		rebuildJudgements(state);
 		return state.teardown;
@@ -14864,10 +14910,18 @@ function createToolScopeHost(deps) {
 		const state = current;
 		if (state === void 0 || state.tornDown || !staticCapable) return;
 		rebuildJudgements(state);
+		if (state.visibleFor !== void 0) applyAgents(state, state.visibleFor);
 	}
 	function teardownEffect(state) {
 		if (state.tornDown) return;
 		state.tornDown = true;
+		const releaseEvents = state.releaseEvents;
+		state.releaseEvents = void 0;
+		try {
+			releaseEvents?.();
+		} catch (error) {
+			log("[cherry-remote] 释放 Agent 事件监听失败", error);
+		}
 		const releaseRegistrations = state.releaseRegistrations;
 		state.releaseRegistrations = void 0;
 		try {
@@ -14931,6 +14985,62 @@ function createToolScopeHost(deps) {
 		}
 	};
 }
+//#endregion
+//#region src/toolRegistry.ts
+/**
+* The plugin's `AgentToolRegistry` equivalent: a name-keyed set of definitions
+* with a per-agent visibility filter.
+*/
+var CherryToolRegistry = class {
+	#tools = /* @__PURE__ */ new Map();
+	#added = /* @__PURE__ */ new WeakMap();
+	/**
+	* Add one definition.
+	*
+	* @throws when the name is already registered here — two definitions under
+	*   one name would make `get()` ambiguous, and the host resolves that with an
+	*   error at the composition root instead.
+	* @returns the disposer that removes exactly this registration.
+	*/
+	register(tool) {
+		if (this.#tools.has(tool.name)) throw new Error(`tool "${tool.name}" is already registered`);
+		this.#tools.set(tool.name, tool);
+		return () => {
+			if (this.#tools.get(tool.name) === tool) this.#tools.delete(tool.name);
+		};
+	}
+	/**
+	* Replace the set of names one agent sees.
+	*
+	* @param agent - the host's Agent object; identity-keyed, so two agents never
+	*   share a set even when their ids collide in a test.
+	* @param names - registered (or not-yet-registered) names to show; `[]` hides
+	*   every tool for this agent.
+	*/
+	set(agent, names) {
+		this.#added.set(agent, new Set(names));
+	}
+	/**
+	* Resolve one entry as a scope sees it.
+	*
+	* @param scope - an agent; omitted selects the unscoped view.
+	*/
+	get(name, scope) {
+		if (scope !== void 0 && this.#added.get(scope)?.has(name) !== true) return void 0;
+		return this.#tools.get(name);
+	}
+	/**
+	* List the entries a scope sees; the unscoped view lists every registration.
+	*
+	* @param scope - an agent; omitted selects the unscoped view.
+	*/
+	getAll(scope) {
+		const all = [...this.#tools.values()];
+		if (scope === void 0) return all;
+		const names = this.#added.get(scope);
+		return names === void 0 ? [] : all.filter((tool) => names.has(tool.name));
+	}
+};
 //#endregion
 //#region src/httpApi.ts
 /**
@@ -17067,16 +17177,34 @@ function apply(ctx, config = {}) {
 	});
 	const engine = new CherryToolEngine(deps);
 	state.engine = engine;
+	const registry = new CherryToolRegistry();
+	const include = ctx.tools?.include;
+	const canInclude = include !== void 0;
+	if (include !== void 0) {
+		const releaseInclude = include.call(ctx.tools, registry);
+		ctx.effect?.(() => releaseInclude);
+	}
 	const subagentResolution = resolveSubagentConfig(state.subagentConfig.read().document);
 	state.subagentResolution = subagentResolution;
+	const governedNames = cherryScopeToolNames(subagentResolution.kind === "ready" ? subagentResolution.config.toolName : CHERRY_SUBAGENT_TOOL_DEFAULT);
 	const host = createToolScopeHost({
 		scope,
-		names: cherryScopeToolNames(subagentResolution.kind === "ready" ? subagentResolution.config.toolName : CHERRY_SUBAGENT_TOOL_DEFAULT),
-		registerTools: (visibleFor) => registerAtomically(ctx, (toolsCtx) => registerCherryToolsWithEngine(toolsCtx, deps, {}, engine, visibleFor).dispose)
+		names: governedNames,
+		registerTools: (visibleFor) => {
+			if (canInclude) return registerCherryToolsWithEngine(ctx, deps, {}, engine, visibleFor, registry).dispose;
+			return registerAtomically(ctx, (toolsCtx) => registerCherryToolsWithEngine(toolsCtx, deps, {}, engine, visibleFor).dispose);
+		},
+		applyToAgents: canInclude ? (agents, visibleFor) => {
+			for (const agent of agents) {
+				if (typeof agent !== "object" || agent === null) continue;
+				registry.set(agent, visibleFor(agent) ? governedNames : []);
+			}
+		} : void 0
 	});
 	state.disposers.push(host.mount(ctx));
 	const subagents = createSubagentHost({
 		resolution: subagentResolution,
+		registry: canInclude ? registry : void 0,
 		allowedFor: (agentId) => scope.visibleFor(agentId),
 		run: (input) => {
 			if (subagentResolution.kind !== "ready") throw new Error("cherry subagent: the subsystem is not configured");

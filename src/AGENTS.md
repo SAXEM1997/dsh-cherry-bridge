@@ -770,25 +770,27 @@ pins the selector clause in every tool schema — 15 of the 16 tools take a
 - The 16 tools are decided **per workspace**; the default is `selected` + an
   empty list, so **nobody** has them (fail-closed: a corrupt/invalid/unreadable
   document lands on the stricter side).
-- **One host mode: step-time `when`.** `tools.resolve` is the contract (#345):
-  the family is ONE registration pass — sixteen `register()` calls sharing one condition
-  (`ToolScopeState.visibleForAgent`): `judgement(agent.id) ?? resolveNow(agent)`,
-  fail-closed. There is no per-agent `restrict`, `guard`, `agent/created|disposed`
-  subscription or recheck timer, and a save is visible on the **next step**.
-  `resolve` first ships in dsh-tools **0.2.2-alpha.2**, so the engine floor is
-  `>=0.2.2-rc.1`; a host without it is `unsupported` and gets NO registrations
-  (fail-closed), never a silent unconditional install. The `includePrerelease`
-  semantics also admit **0.2.3-alpha.**\* (cordis `~4.2.0-alpha.2`, node
-  `^24.22.3 || >=26.13.1`), which nobody has run this plugin on: not narrowed,
-  so an alpha host satisfies the gate while being unsupported in practice.
+- **Two host seams, one judgement.** 0.2.x reads a step-time `when`
+  (`tools.resolve` is the contract, #345): ONE registration pass — sixteen
+  `register()` calls sharing `ToolScopeState.visibleForAgent`. 0.3.0 removed
+  that option: the family is registered
+  into ONE `CherryToolRegistry` (the structural `AgentToolRegistry`) included in
+  `ctx.tools`, and `set(agent, names)` runs at mount for `agents.list()`, on
+  `agent/created` / `agent-preset/selected`, and on every save (`recompute`).
+  Both call the same `judgement(agent.id) ?? resolveNow(agent)`, fail-closed; a
+  host with neither `resolve` nor `include` is `unsupported` and gets NO
+  registrations. `resolve` ships in dsh-tools 0.2.2-alpha.2, `include` in
+  0.3.0-rc.1. `includePrerelease` also admits **0.2.3-alpha.**\* /
+  **0.3.0-rc.**\*; neither alpha line is verified, so they pass the gate but
+  are unsupported.
 - A throwing condition would fail step PREPARATION
   (`TOOL_ACTIVATION_FAILED`), so it answers false.
 - ONE generation token per judgement round, bumped by its start, `save()` and
   `invalidateDerived()`: a losing round commits nothing (list, map, judgements
   alike). `mount()` has an identity too — a second mount releases the first, a
   stale disposer or late injection is inert, and release reports `pending`.
-- `cherry_subagent` is registered by the SUBAGENT subsystem, not this family; it
-  carries its own step-time `visibleFor` gate over the same judgement, so it
+- `cherry_subagent` is registered by the SUBAGENT subsystem, not this family;
+  it carries its own `when` on 0.2.x and joins the same registry on 0.3.0, so it
   follows the document too.
 - Scope governs **tools only**; the settings page and `/cherry-remote/api` are
   never scope-gated.

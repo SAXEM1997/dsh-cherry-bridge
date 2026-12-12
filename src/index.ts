@@ -29,6 +29,7 @@ import type { SubagentConfigDocument } from './subagentConfigStore.js'
 import { createSubagentHost } from './subagentHost.js'
 import type { SubagentHost } from './subagentHost.js'
 import { createToolScopeHost, registerAtomically } from './toolScopeHost.js'
+import { CherryToolRegistry } from './toolRegistry.js'
 import { registerHttpApi } from './httpApi.js'
 import type {
   CherryHttpContext,
@@ -1177,25 +1178,55 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
   // of `apply` so no later failure can leave the seam pointing at a previous
   // apply's engine.
   state.engine = engine
+  // THE 0.3.0 SEAM. `include` is the host's declaration that it reads a
+  // registry per Agent; when it is absent the 0.2.x `when` path below is the
+  // only one the host understands. The inclusion is released by the root
+  // effect before the tools' own registration.
+  const registry = new CherryToolRegistry()
+  const include = ctx.tools?.include
+  const canInclude = include !== undefined
+  if (include !== undefined) {
+    const releaseInclude = include.call(ctx.tools, registry)
+    ctx.effect?.(() => releaseInclude)
+  }
   // Resolved BEFORE the scope host because the scope host needs the delegation
   // tool's NAME: the experiment is configured, and `toolName` is one of its
   // fields, so the governed list cannot be a module constant.
   const subagentResolution = resolveSubagentConfig(state.subagentConfig.read().document)
   state.subagentResolution = subagentResolution
+  // The SCOPE list, not the registration list: it carries the experimental
+  // delegation tool too, so an excluded workspace is not offered a way around
+  // the bridge through the experiment (see `cherryScopeToolNames`).
+  const governedNames = cherryScopeToolNames(
+    subagentResolution.kind === 'ready'
+      ? subagentResolution.config.toolName
+      : CHERRY_SUBAGENT_TOOL_DEFAULT,
+  )
   const host = createToolScopeHost({
     scope,
-    // The SCOPE list, not the registration list: it carries the experimental
-    // delegation tool too, so an excluded workspace is not offered a way around
-    // the bridge through the experiment (see `cherryScopeToolNames`).
-    names: cherryScopeToolNames(
-      subagentResolution.kind === 'ready'
-        ? subagentResolution.config.toolName
-        : CHERRY_SUBAGENT_TOOL_DEFAULT,
-    ),
-    registerTools: (visibleFor) =>
-      registerAtomically(ctx, (toolsCtx) =>
+    names: governedNames,
+    registerTools: (visibleFor) => {
+      if (canInclude) {
+        // The definitions live in the registry the host now reads; no
+        // `ctx.tools.register` call, whose `{ when }` option 0.3.0 removed.
+        return registerCherryToolsWithEngine(ctx, deps, {}, engine, visibleFor, registry).dispose
+      }
+      return registerAtomically(ctx, (toolsCtx) =>
         registerCherryToolsWithEngine(toolsCtx, deps, {}, engine, visibleFor).dispose,
-      ),
+      )
+    },
+    // The 0.3.0 write: one `set(agent, names)` per live Agent. The old path has
+    // no equivalent because the host reads the `when` predicate itself.
+    applyToAgents: canInclude
+      ? (agents, visibleFor) => {
+          for (const agent of agents) {
+            // A primitive cannot key the registry's WeakMap; the host's agents
+            // are objects, so a malformed entry is skipped, never crashed on.
+            if (typeof agent !== 'object' || agent === null) continue
+            registry.set(agent, visibleFor(agent) ? governedNames : [])
+          }
+        }
+      : undefined,
   })
   // Mounted AFTER the root effect above and released ONLY through this disposer
   // (the root effect drains `state.disposers`): there is deliberately no second
@@ -1208,6 +1239,9 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
   // sixteen tools down with it.
   const subagents = createSubagentHost({
     resolution: subagentResolution,
+    // The 0.3.0 registry: the delegation tool is registered there too, so ONE
+    // included registry carries both the sixteen and the experiment.
+    registry: canInclude ? registry : undefined,
     // THE STEP-TIME SCOPE GATE (spec §5.7 SUB-04). `cherry_subagent` is
     // registered by THIS subsystem, not by the shared scope registration, so it
     // needs its own condition or it would be visible in every workspace,

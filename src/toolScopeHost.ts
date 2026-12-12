@@ -9,9 +9,10 @@
  *     release path. `apply()` calls it after the assembly's root `ctx.effect`
  *     and pushes the returned disposer into `state.disposers`.
  *
- *  2. **`tools.resolve` is the contract.** A host that exposes it honours the
- *     `when` option per model step (dsh-tools 0.2.2-alpha.2+); one that does not
- *     is `unsupported` and registers NOTHING (fail-closed). The plugin's
+ *  2. **One host seam per generation.** 0.2.x exposes `tools.resolve` and
+ *     honours `when` per model step (dsh-tools 0.2.2-alpha.2+); 0.3.0 exposes
+ *     `tools.include` and honours `set(agent, names)`. A host with neither is
+ *     `unsupported` and registers NOTHING (fail-closed). The plugin's
  *     `engines.dsh` floor is `>=0.2.2-rc.1`, so the legacy per-agent
  *     `restrict`/`guard` path is gone (#345).
  *
@@ -25,14 +26,15 @@ import type {
   ToolScopeState,
   WorkspaceRegistryLike,
 } from './toolScope.js'
+import type { ToolRegistryView } from './toolRegistry.js'
 
 const EFFECT_LABEL = 'cherry-remote.tool-scope()'
 
 /** The neutral waiting wording: `pending` must never read as "the host refuses". */
 const PENDING_REASON = '等待宿主注入 agents / workspaceRegistry'
 
-/** `ready` for the step-time path: `register` + `resolve` are the whole contract. */
-const WHEN_READY_REASON = '宿主支持步骤级 when（tools.resolve）；按每个模型步骤判定可见性'
+/** `ready` for either seam: 0.2.x `resolve` or 0.3.0 `include`. */
+const READY_REASON = '宿主支持按 Agent 的工具可见性（0.2.x 的步骤级 when / tools.resolve，或 0.3.0 的 tools.include）'
 /** Reported after a released mount: neutral, never a stale `ready`. */
 const RELEASED_REASON = '作用域挂载已释放'
 
@@ -59,8 +61,10 @@ export interface ScopeHostContext {
         when?(context: { readonly agent: unknown; readonly signal?: AbortSignal }): boolean | Promise<boolean>
       },
     ): () => void
-    /** The host's declaration that `when` is honoured (#343/#345). */
+    /** The host's declaration that `when` is honoured (#343/#345); 0.2.x. */
     resolve?(context: { readonly agent: unknown; readonly signal?: AbortSignal }): Promise<unknown>
+    /** The 0.3.0 seam: one registry the scope host sets per Agent. */
+    include?(registry: ToolRegistryView): () => void
   }
   /**
    * Dynamic injection — the host's fibre handle as the RETURN value, which this
@@ -77,6 +81,8 @@ export interface ScopeInjectedContext {
   agents?: { list(): unknown }
   workspaceRegistry?: WorkspaceRegistryLike
   effect?(cb: () => () => void, label?: string): unknown
+  /** The injected ctx's event bus; the 0.3.0 path watches agent creation. */
+  on?(event: string, callback: (payload: unknown) => void): () => void
 }
 
 /**
@@ -170,6 +176,12 @@ export interface ScopeHostDeps {
    * that, and the assembly wires it.
    */
   registerTools: (visibleFor?: (agent: unknown) => boolean) => () => void
+  /**
+   * The 0.3.0 per-agent write: `registry.set(agent, names)` for every live
+   * agent. Absent on the 0.2.x `when` path, where the host reads the predicate
+   * per step.
+   */
+  applyToAgents?: (agents: readonly unknown[], visibleFor: (agent: unknown) => boolean) => void
   /** The existing warn carrier; absent ⇒ `console.warn`. */
   log?: (message: string, error?: unknown) => void
 }
@@ -188,6 +200,10 @@ interface EffectState {
   agents: { list(): unknown } | undefined
   registry: WorkspaceRegistryLike | undefined
   releaseRegistrations: (() => void) | undefined
+  /** The 0.3.0 predicate, kept for `recompute()`; absent on the `when` path. */
+  visibleFor: ((agent: unknown) => boolean) | undefined
+  /** The injected ctx's agent-event unsubscribes, when the 0.3.0 path ran. */
+  releaseEvents: (() => void) | undefined
   teardown: () => void
 }
 
@@ -212,16 +228,18 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
     if (typeof tools.register !== 'function') {
       return { capable: false, reason: UNSUPPORTED_REASON('tools.register') }
     }
-    // `resolve()` IS the host's declaration that `when` is honoured: older hosts
-    // accept the option and silently ignore it (#343). The engine floor is
-    // `>=0.2.2-rc.1`, so this is the ONLY supported mode (#345).
-    if (typeof tools.resolve !== 'function') {
+    // Either seam declares that per-agent visibility is honoured: 0.2.x exposes
+    // `resolve()` and reads a `when` per step; 0.3.0 exposes `include()` and the
+    // scope host writes `set(agent, names)`. A host with NEITHER accepts the
+    // old option and silently ignores it (#343), so refusing is the only honest
+    // answer.
+    if (typeof tools.include !== 'function' && typeof tools.resolve !== 'function') {
       return {
         capable: false,
-        reason: UNSUPPORTED_REASON('tools.resolve（需要 dsh-tools ≥ 0.2.2-alpha.2 / 插件 engines.dsh ≥ 0.2.2-rc.1）'),
+        reason: UNSUPPORTED_REASON('tools.include / tools.resolve（需要 dsh-tools ≥ 0.3.0-rc.1 的 include，或 0.2.2-rc.1 的 resolve）'),
       }
     }
-    return { capable: true, reason: WHEN_READY_REASON }
+    return { capable: true, reason: READY_REASON }
   }
 
   function UNSUPPORTED_REASON(missing: string): string {
@@ -248,7 +266,7 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
     return { id, ...(cwd === undefined ? {} : { cwd }) }
   }
 
-  function liveAgents(state: EffectState): ScopeAgentLike[] {
+  function rawAgents(state: EffectState): unknown[] {
     const service = state.agents
     const list = service?.list
     if (typeof list !== 'function') return []
@@ -259,8 +277,24 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
       log('[cherry-remote] agents.list() 抛出；本轮按“没有 live agent”处理', error)
       return []
     }
-    if (!Array.isArray(raw)) return []
-    return raw.map((entry) => projectAgent(entry)).filter((agent): agent is ScopeAgentLike => agent !== undefined)
+    return Array.isArray(raw) ? raw : []
+  }
+
+  function liveAgents(state: EffectState): ScopeAgentLike[] {
+    return rawAgents(state)
+      .map((entry) => projectAgent(entry))
+      .filter((agent): agent is ScopeAgentLike => agent !== undefined)
+  }
+
+  /**
+   * The 0.3.0 write: hand every live agent to the registry through the SAME
+   * predicate the old path passed as `when`.
+   */
+  function applyAgents(state: EffectState, visibleFor: (agent: unknown) => boolean): void {
+    if (deps.applyToAgents === undefined) return
+    const agents = rawAgents(state)
+    if (agents.length === 0) return
+    deps.applyToAgents(agents, visibleFor)
   }
 
   // -------------------------------------------------------------------------
@@ -284,30 +318,36 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
     // the FIRST effect run, and handing its teardown to a later run would let a
     // dependency re-injection unload the family with nothing to re-register it.
     if (current !== undefined && !current.tornDown) return () => {}
-    scope.setHost({ state: 'ready', capable: true, reason: WHEN_READY_REASON })
+    scope.setHost({ state: 'ready', capable: true, reason: READY_REASON })
     const state: EffectState = {
       tornDown: false,
       agents: agentCtx.agents,
       registry: agentCtx.workspaceRegistry,
       releaseRegistrations: undefined,
+      visibleFor: undefined,
+      releaseEvents: undefined,
       teardown: () => {},
     }
     state.teardown = () => teardownEffect(state)
 
+    // ONE predicate for both seams: the old path passes it as `when`; the 0.3.0
+    // path hands it to the registry's per-agent `set`.
+    const visibleFor = (raw: unknown): boolean => {
+      const agent = projectAgent(raw)
+      if (agent === undefined) return false
+      try {
+        return scope.visibleForAgent(agent)
+      } catch (error) {
+        // A throwing condition fails step PREPARATION (`TOOL_ACTIVATION_FAILED`),
+        // so one bad judgement must never take a turn down (#343).
+        log('[cherry-remote] 步骤级作用域判定抛错；本步按不可见处理', error)
+        return false
+      }
+    }
+
     let release: (() => void) | undefined
     try {
-      release = deps.registerTools((raw) => {
-        const agent = projectAgent(raw)
-        if (agent === undefined) return false
-        try {
-          return scope.visibleForAgent(agent)
-        } catch (error) {
-          // A throwing condition fails step PREPARATION (`TOOL_ACTIVATION_FAILED`),
-          // so one bad judgement must never take a turn down (#343).
-          log('[cherry-remote] 步骤级作用域判定抛错；本步按不可见处理', error)
-          return false
-        }
-      })
+      release = deps.registerTools(visibleFor)
     } catch (error) {
       state.tornDown = true
       scope.setHost({
@@ -319,6 +359,27 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
       return state.teardown
     }
     state.releaseRegistrations = release
+    state.visibleFor = visibleFor
+    if (deps.applyToAgents !== undefined) {
+      applyAgents(state, visibleFor)
+      const offs: Array<() => void> = []
+      const applyOne = (payload: unknown): void => {
+        // Both host events carry the Agent itself; `visibleFor` projects it, so
+        // a malformed payload fails closed there rather than reaching the set.
+        if (payload !== undefined) deps.applyToAgents?.([payload], visibleFor)
+      }
+      offs.push(agentCtx.on?.('agent/created', applyOne) ?? (() => {}))
+      offs.push(agentCtx.on?.('agent-preset/selected', applyOne) ?? (() => {}))
+      state.releaseEvents = () => {
+        for (const off of offs.splice(0)) {
+          try {
+            off()
+          } catch {
+            // A failing host unsubscribe must not mask the teardown.
+          }
+        }
+      }
+    }
     current = state
     // The first judgement generation: improves the synchronous answer for a
     // symlinked cwd, and populates `pathUnmatched` for the HTTP face.
@@ -338,14 +399,23 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
   function recompute(): void {
     const state = current
     if (state === undefined || state.tornDown || !staticCapable) return
-    // Nothing to install: the next step's condition reads the saved document.
-    // The async generation only refines realpath judgements and the report.
+    // The old path needs nothing installed: the next step's condition reads the
+    // saved document. The 0.3.0 path must REWRITE each agent's set, because the
+    // host captured the names for the step that already started.
     rebuildJudgements(state)
+    if (state.visibleFor !== undefined) applyAgents(state, state.visibleFor)
   }
 
   function teardownEffect(state: EffectState): void {
     if (state.tornDown) return
     state.tornDown = true
+    const releaseEvents = state.releaseEvents
+    state.releaseEvents = undefined
+    try {
+      releaseEvents?.()
+    } catch (error) {
+      log('[cherry-remote] 释放 Agent 事件监听失败', error)
+    }
     const releaseRegistrations = state.releaseRegistrations
     state.releaseRegistrations = undefined
     try {

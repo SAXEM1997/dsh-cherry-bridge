@@ -83,6 +83,13 @@ interface SubagentConfig {
   };
 }
 //#endregion
+//#region src/toolRegistry.d.ts
+/** The read face an included registry must provide (`ToolRegistry.get/getAll`). */
+interface ToolRegistryView {
+  get(name: string, scope?: object): CherryToolDefinition | undefined;
+  getAll(scope?: object): readonly CherryToolDefinition[];
+}
+//#endregion
 //#region src/tools.d.ts
 /**
  * The plugin's tool face: the complete sixteen-tool `cherry_*` family — seven
@@ -180,6 +187,12 @@ interface ToolStepCondition {
 /** The host's tool registry, as this plugin consumes it. */
 interface ToolsServiceLike {
   register(definition: CherryToolDefinition, options?: ToolStepCondition): () => void;
+  /**
+   * The 0.3.0 seam: include one registry whose `get`/`getAll` the host reads at
+   * every step. Absent on 0.2.x hosts, where `register(..., { when })` is the
+   * only per-agent visibility the host understands.
+   */
+  include?(registry: ToolRegistryView): () => void;
 }
 /** The context slice the tool face needs. */
 interface CherryToolsContext {

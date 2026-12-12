@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { resolveSubagentConfig } from '../../src/subagent.js'
 import { createSubagentHost } from '../../src/subagentHost.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 import type { SubagentHostContext, SubagentsService } from '../../src/subagentHost.js'
 import type { CherryProviderDeps, CherrySubagentProvider } from '../../src/subagent.js'
 import type { CherryActivationSpec } from '../../src/subagentTool.js'
@@ -869,6 +870,30 @@ describe('a host without the activation resolver gets no ungated tool (SUB-04)',
     expect(host.status()).toEqual({
       state: 'ready',
       reason: { code: 'ready', providerName: 'cherry', toolName: 'cherry_subagent' },
+    })
+  })
+})
+
+describe('the 0.3.0 registry seam (SUB-08)', () => {
+  it('⑧a registers the delegation tool into the registry, with no `when`', () => {
+    const service = fakeService()
+    const tools = fakeTools()
+    const ctx = fakeContext(service, tools)
+    const registry = new CherryToolRegistry()
+    const resolution = resolveSubagentConfig(READY_CONFIG)
+    if (resolution.kind !== 'ready') throw new Error('fixture must be ready')
+    const host = createSubagentHost({ resolution, run: RUN, registry })
+    host.mount(ctx)
+    // The registry branch, not the old `ctx.tools.register(..., { when })`.
+    expect(tools.registrations).toEqual([])
+    expect(registry.get(resolution.config.toolName)?.name).toBe(resolution.config.toolName)
+    expect(host.status()).toEqual({
+      state: 'ready',
+      reason: {
+        code: 'ready',
+        providerName: resolution.config.providerName,
+        toolName: resolution.config.toolName,
+      },
     })
   })
 })
