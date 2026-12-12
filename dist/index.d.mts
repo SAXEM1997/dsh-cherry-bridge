@@ -180,6 +180,15 @@ interface ToolStepCondition {
 /** The host's tool registry, as this plugin consumes it. */
 interface ToolsServiceLike {
   register(definition: CherryToolDefinition, options?: ToolStepCondition): () => void;
+  /**
+   * The 0.3.0 seam: include one registry whose `get`/`getAll` the host reads at
+   * every step. Absent on 0.2.x hosts, where `register(..., { when })` is the
+   * only per-agent visibility the host understands.
+   */
+  include?(registry: {
+    get(name: string, scope?: unknown): unknown;
+    getAll(scope?: unknown): readonly unknown[];
+  }): () => void;
 }
 /** The context slice the tool face needs. */
 interface CherryToolsContext {

@@ -36,6 +36,7 @@ import { ContentReadGate } from './contentGate.js'
 import { imageMediaTypeFromHeader } from './imageSniff.js'
 import { truncateErrorMessage } from './diagnostics.js'
 import type { ReadResult, SessionSubscriptions } from './subscriptions.js'
+import type { CherryToolRegistry } from './toolRegistry.js'
 import { PairingError } from './pairing.js'
 import type { PairingErrorKind } from './pairing.js'
 import { clipText, failureText } from './text.js'
@@ -216,6 +217,15 @@ export interface ToolStepCondition {
 /** The host's tool registry, as this plugin consumes it. */
 export interface ToolsServiceLike {
   register(definition: CherryToolDefinition, options?: ToolStepCondition): () => void
+  /**
+   * The 0.3.0 seam: include one registry whose `get`/`getAll` the host reads at
+   * every step. Absent on 0.2.x hosts, where `register(..., { when })` is the
+   * only per-agent visibility the host understands.
+   */
+  include?(registry: {
+    get(name: string, scope?: unknown): unknown
+    getAll(scope?: unknown): readonly unknown[]
+  }): () => void
 }
 
 /** The context slice the tool face needs. */
@@ -2612,9 +2622,16 @@ export function cherryScopeToolNames(
 }
 
 /**
- * Registers the whole `cherry_*` family on `ctx.tools` — exactly the names in
+ * Registers the whole `cherry_*` family — exactly the names in
  * {@link CHERRY_TOOL_NAMES}, which the contract suite asserts against this
  * function's own registrations.
+ *
+ * Two seams, one function:
+ *  - on a 0.3.0 host the caller supplies a {@link CherryToolRegistry} that it
+ *    has already included in `ctx.tools`; the definitions go there and
+ *    `ctx.tools.register` is never called (its `{ when }` option is gone);
+ *  - on a 0.2.x host no registry is supplied and the old `{ when }`
+ *    registration path is used unchanged.
  *
  * The registration framework is deliberately thin because Tasks 9/10 extend it:
  * {@link defineCherryTool} is the ONE place a tool declaration is assembled, so
@@ -2625,8 +2642,9 @@ export function registerCherryTools(
   deps: CherryToolsDeps,
   options: CherryToolEngineOptions = {},
   visibleFor?: (agent: unknown) => boolean,
+  registry?: CherryToolRegistry,
 ): () => void {
-  return registerCherryToolsWithEngine(ctx, deps, options, undefined, visibleFor).dispose
+  return registerCherryToolsWithEngine(ctx, deps, options, undefined, visibleFor, registry).dispose
 }
 
 /**
@@ -2659,9 +2677,15 @@ export function registerCherryToolsWithEngine(
   shared: CherryToolEngine | undefined = undefined,
   /** The scope host's step-time predicate; absent ⇒ unconditional registrations. */
   visibleFor?: (agent: unknown) => boolean,
+  /**
+   * The 0.3.0 seam: a registry the assembly has already included in
+   * `ctx.tools`. Supplied ⇒ the definitions go there and `ctx.tools.register`
+   * is never called (0.3.0 removed its `{ when }` option).
+   */
+  registry?: CherryToolRegistry,
 ): { dispose: () => void; engine: CherryToolEngine | undefined } {
   const tools = ctx.tools
-  if (tools === undefined) {
+  if (tools === undefined && registry === undefined) {
     // Headless deployments have no tool registry. Degrade to a warning rather
     // than throwing: the assembly's HTTP/UI half must still come up.
     console.warn('[cherry-remote] ctx.tools is unavailable; the cherry_* tools were not registered')
@@ -2669,6 +2693,21 @@ export function registerCherryToolsWithEngine(
   }
 
   const engine = shared ?? new CherryToolEngine(deps, options)
+  const definitions = engine.definitions()
+  if (registry !== undefined) {
+    const disposers = definitions.map((definition) => registry.register(definition))
+    return {
+      engine,
+      dispose: () => {
+        for (const dispose of disposers) dispose()
+      },
+    }
+  }
+  if (tools === undefined) {
+    // Unreachable: the first guard returns when both seams are absent, and the
+    // registry branch returned above. It narrows `tools` for the old path.
+    return { dispose: () => {}, engine }
+  }
   // ONE condition object for the whole family: the host calls it once per model
   // step (per tool), and a rejection there would fail step preparation rather
   // than hide one tool — so it never throws (#343).
@@ -2684,7 +2723,7 @@ export function registerCherryToolsWithEngine(
             }
           },
         }
-  const disposers = engine.definitions().map((definition) =>
+  const disposers = definitions.map((definition) =>
     registration === undefined ? tools.register(definition) : tools.register(definition, registration),
   )
   return {

@@ -1568,12 +1568,14 @@ describe('③ release configuration', () => {
     // ignored when it is present), so this field is the gate's only input.
     //
     // The bounds are deliberate: 0.2.2-rc.1 is the first release on the
-    // `tools.resolve` line the scope gate requires (introduced in dsh-tools
-    // 0.2.2-alpha.2); `-0` on the upper bound excludes the whole 0.3.0 prerelease
-    // family, because app-boot's ranges let prereleases participate and a
-    // bare `<0.3.0` would wave 0.3.0-rc.1 through. Widening either end is a
-    // compat decision that must pass review, not an edit that slips in.
-    expect(manifest.engines?.dsh).toBe('>=0.2.2-rc.1 <0.3.0-0')
+    // `tools.resolve` line the 0.2.x scope gate requires (introduced in
+    // dsh-tools 0.2.2-alpha.2); the plugin also speaks 0.3.0's `tools.include`
+    // seam, so the range now spans the whole 0.3.0 prerelease family. `-0` on
+    // the upper bound excludes 0.4.0 and its prereleases, because app-boot's
+    // ranges let prereleases participate and a bare `<0.4.0` would wave
+    // 0.4.0-rc.1 through. Widening either end is a compat decision that must
+    // pass review, not an edit that slips in.
+    expect(manifest.engines?.dsh).toBe('>=0.2.2-rc.1 <0.4.0-0')
     // The lockfile carries its own copy of the root manifest; a `npm install`
     // that is never re-run would otherwise leave it on the old floor.
     const lock = JSON.parse(readFileSync(join(repoRoot, 'package-lock.json'), 'utf8')) as {
