@@ -9,9 +9,10 @@
  *     release path. `apply()` calls it after the assembly's root `ctx.effect`
  *     and pushes the returned disposer into `state.disposers`.
  *
- *  2. **`tools.resolve` is the contract.** A host that exposes it honours the
- *     `when` option per model step (dsh-tools 0.2.2-alpha.2+); one that does not
- *     is `unsupported` and registers NOTHING (fail-closed). The plugin's
+ *  2. **One host seam per generation.** 0.2.x exposes `tools.resolve` and
+ *     honours `when` per model step (dsh-tools 0.2.2-alpha.2+); 0.3.0 exposes
+ *     `tools.include` and honours `set(agent, names)`. A host with neither is
+ *     `unsupported` and registers NOTHING (fail-closed). The plugin's
  *     `engines.dsh` floor is `>=0.2.2-rc.1`, so the legacy per-agent
  *     `restrict`/`guard` path is gone (#345).
  *
@@ -25,6 +26,7 @@ import type {
   ToolScopeState,
   WorkspaceRegistryLike,
 } from './toolScope.js'
+import type { ToolRegistryView } from './toolRegistry.js'
 
 const EFFECT_LABEL = 'cherry-remote.tool-scope()'
 
@@ -32,7 +34,7 @@ const EFFECT_LABEL = 'cherry-remote.tool-scope()'
 const PENDING_REASON = '等待宿主注入 agents / workspaceRegistry'
 
 /** `ready` for either seam: 0.2.x `resolve` or 0.3.0 `include`. */
-const WHEN_READY_REASON = '宿主支持按 Agent 的工具可见性（0.2.x 的步骤级 when / tools.resolve，或 0.3.0 的 tools.include）'
+const READY_REASON = '宿主支持按 Agent 的工具可见性（0.2.x 的步骤级 when / tools.resolve，或 0.3.0 的 tools.include）'
 /** Reported after a released mount: neutral, never a stale `ready`. */
 const RELEASED_REASON = '作用域挂载已释放'
 
@@ -62,10 +64,7 @@ export interface ScopeHostContext {
     /** The host's declaration that `when` is honoured (#343/#345); 0.2.x. */
     resolve?(context: { readonly agent: unknown; readonly signal?: AbortSignal }): Promise<unknown>
     /** The 0.3.0 seam: one registry the scope host sets per Agent. */
-    include?(registry: {
-      get(name: string, scope?: unknown): unknown
-      getAll(scope?: unknown): readonly unknown[]
-    }): () => void
+    include?(registry: ToolRegistryView): () => void
   }
   /**
    * Dynamic injection — the host's fibre handle as the RETURN value, which this
@@ -240,7 +239,7 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
         reason: UNSUPPORTED_REASON('tools.include / tools.resolve（需要 dsh-tools ≥ 0.3.0-rc.1 的 include，或 0.2.2-rc.1 的 resolve）'),
       }
     }
-    return { capable: true, reason: WHEN_READY_REASON }
+    return { capable: true, reason: READY_REASON }
   }
 
   function UNSUPPORTED_REASON(missing: string): string {
@@ -319,7 +318,7 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
     // the FIRST effect run, and handing its teardown to a later run would let a
     // dependency re-injection unload the family with nothing to re-register it.
     if (current !== undefined && !current.tornDown) return () => {}
-    scope.setHost({ state: 'ready', capable: true, reason: WHEN_READY_REASON })
+    scope.setHost({ state: 'ready', capable: true, reason: READY_REASON })
     const state: EffectState = {
       tornDown: false,
       agents: agentCtx.agents,
@@ -365,6 +364,8 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
       applyAgents(state, visibleFor)
       const offs: Array<() => void> = []
       const applyOne = (payload: unknown): void => {
+        // Both host events carry the Agent itself; `visibleFor` projects it, so
+        // a malformed payload fails closed there rather than reaching the set.
         if (payload !== undefined) deps.applyToAgents?.([payload], visibleFor)
       }
       offs.push(agentCtx.on?.('agent/created', applyOne) ?? (() => {}))

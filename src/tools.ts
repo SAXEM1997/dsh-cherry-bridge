@@ -36,7 +36,7 @@ import { ContentReadGate } from './contentGate.js'
 import { imageMediaTypeFromHeader } from './imageSniff.js'
 import { truncateErrorMessage } from './diagnostics.js'
 import type { ReadResult, SessionSubscriptions } from './subscriptions.js'
-import type { CherryToolRegistry } from './toolRegistry.js'
+import type { CherryToolRegistry, ToolRegistryView } from './toolRegistry.js'
 import { PairingError } from './pairing.js'
 import type { PairingErrorKind } from './pairing.js'
 import { clipText, failureText } from './text.js'
@@ -222,10 +222,7 @@ export interface ToolsServiceLike {
    * every step. Absent on 0.2.x hosts, where `register(..., { when })` is the
    * only per-agent visibility the host understands.
    */
-  include?(registry: {
-    get(name: string, scope?: unknown): unknown
-    getAll(scope?: unknown): readonly unknown[]
-  }): () => void
+  include?(registry: ToolRegistryView): () => void
 }
 
 /** The context slice the tool face needs. */
@@ -2703,11 +2700,9 @@ export function registerCherryToolsWithEngine(
       },
     }
   }
-  if (tools === undefined) {
-    // Unreachable: the first guard returns when both seams are absent, and the
-    // registry branch returned above. It narrows `tools` for the old path.
-    return { dispose: () => {}, engine }
-  }
+  // The first guard returned when both seams were absent; the registry branch
+  // returned above, so the old path has `tools`.
+  const toolService = tools as ToolsServiceLike
   // ONE condition object for the whole family: the host calls it once per model
   // step (per tool), and a rejection there would fail step preparation rather
   // than hide one tool — so it never throws (#343).
@@ -2724,7 +2719,7 @@ export function registerCherryToolsWithEngine(
           },
         }
   const disposers = definitions.map((definition) =>
-    registration === undefined ? tools.register(definition) : tools.register(definition, registration),
+    registration === undefined ? toolService.register(definition) : toolService.register(definition, registration),
   )
   return {
     engine,

@@ -8748,10 +8748,7 @@ function registerCherryToolsWithEngine(ctx, deps, options = {}, shared = void 0,
 			}
 		};
 	}
-	if (tools === void 0) return {
-		dispose: () => {},
-		engine
-	};
+	const toolService = tools;
 	const registration = visibleFor === void 0 ? void 0 : { when: (context) => {
 		try {
 			return visibleFor(context.agent);
@@ -8759,7 +8756,7 @@ function registerCherryToolsWithEngine(ctx, deps, options = {}, shared = void 0,
 			return false;
 		}
 	} };
-	const disposers = definitions.map((definition) => registration === void 0 ? tools.register(definition) : tools.register(definition, registration));
+	const disposers = definitions.map((definition) => registration === void 0 ? toolService.register(definition) : toolService.register(definition, registration));
 	return {
 		engine,
 		dispose: () => {
@@ -14592,11 +14589,11 @@ function createSubagentHost(parts) {
 			const registerTool = (service) => {
 				const registry = parts.registry;
 				if (registry === void 0 && tools === void 0) return { problem: { code: "no-tools-service" } };
+				const toolService = tools;
 				const startActivation = service.startActivation;
 				if (typeof startActivation !== "function") return { problem: { code: "no-start-activation" } };
 				if (registry === void 0 && allowedFor !== void 0) {
-					if (tools === void 0) return { problem: { code: "no-tools-service" } };
-					if (typeof tools.resolve !== "function") return { problem: { code: "no-step-condition" } };
+					if (typeof toolService.resolve !== "function") return { problem: { code: "no-step-condition" } };
 				}
 				const definition = createCherrySubagentTool({
 					toolName: resolution.config.toolName,
@@ -14605,9 +14602,8 @@ function createSubagentHost(parts) {
 					startActivation: (spec) => startActivation.call(service, spec)
 				});
 				if (registry !== void 0) return { release: registry.register(definition) };
-				if (tools === void 0) return { problem: { code: "no-tools-service" } };
-				if (allowedFor === void 0) return { release: tools.register(definition) };
-				return { release: tools.register(definition, { when: (context) => {
+				if (allowedFor === void 0) return { release: toolService.register(definition) };
+				return { release: toolService.register(definition, { when: (context) => {
 					try {
 						return allowedFor(context.agent.id);
 					} catch (error) {
@@ -14722,7 +14718,7 @@ const EFFECT_LABEL = "cherry-remote.tool-scope()";
 /** The neutral waiting wording: `pending` must never read as "the host refuses". */
 const PENDING_REASON = "等待宿主注入 agents / workspaceRegistry";
 /** `ready` for either seam: 0.2.x `resolve` or 0.3.0 `include`. */
-const WHEN_READY_REASON = "宿主支持按 Agent 的工具可见性（0.2.x 的步骤级 when / tools.resolve，或 0.3.0 的 tools.include）";
+const READY_REASON = "宿主支持按 Agent 的工具可见性（0.2.x 的步骤级 when / tools.resolve，或 0.3.0 的 tools.include）";
 /** Reported after a released mount: neutral, never a stale `ready`. */
 const RELEASED_REASON = "作用域挂载已释放";
 /** The two dependency keys this subsystem gates on. They enter ONE `inject` call. */
@@ -14789,7 +14785,7 @@ function createToolScopeHost(deps) {
 		};
 		return {
 			capable: true,
-			reason: WHEN_READY_REASON
+			reason: READY_REASON
 		};
 	}
 	function UNSUPPORTED_REASON(missing) {
@@ -14847,7 +14843,7 @@ function createToolScopeHost(deps) {
 		scope.setHost({
 			state: "ready",
 			capable: true,
-			reason: WHEN_READY_REASON
+			reason: READY_REASON
 		});
 		const state = {
 			tornDown: false,
@@ -14997,8 +14993,6 @@ function createToolScopeHost(deps) {
 */
 var CherryToolRegistry = class {
 	#tools = /* @__PURE__ */ new Map();
-	/** Insertion-ordered; `get`/`getAll` read each source at every query. */
-	#sources = /* @__PURE__ */ new Map();
 	#added = /* @__PURE__ */ new WeakMap();
 	/**
 	* Add one definition.
@@ -15013,17 +15007,6 @@ var CherryToolRegistry = class {
 		this.#tools.set(tool.name, tool);
 		return () => {
 			if (this.#tools.get(tool.name) === tool) this.#tools.delete(tool.name);
-		};
-	}
-	/**
-	* Read another registry's entries at every query.
-	*
-	* @returns the disposer that removes exactly this inclusion.
-	*/
-	include(source) {
-		this.#sources.set(source, true);
-		return () => {
-			this.#sources.delete(source);
 		};
 	}
 	/**
@@ -15044,12 +15027,7 @@ var CherryToolRegistry = class {
 	*/
 	get(name, scope) {
 		if (scope !== void 0 && this.#added.get(scope)?.has(name) !== true) return void 0;
-		const own = this.#tools.get(name);
-		if (own !== void 0) return own;
-		for (const source of this.#sources.keys()) {
-			const found = source.get(name, scope);
-			if (found !== void 0) return found;
-		}
+		return this.#tools.get(name);
 	}
 	/**
 	* List the entries a scope sees; the unscoped view lists every registration.
@@ -15057,7 +15035,7 @@ var CherryToolRegistry = class {
 	* @param scope - an agent; omitted selects the unscoped view.
 	*/
 	getAll(scope) {
-		const all = [...this.#tools.values(), ...[...this.#sources.keys()].flatMap((source) => source.getAll(scope))];
+		const all = [...this.#tools.values()];
 		if (scope === void 0) return all;
 		const names = this.#added.get(scope);
 		return names === void 0 ? [] : all.filter((tool) => names.has(tool.name));

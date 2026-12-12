@@ -2354,6 +2354,11 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       ctx.onHandlers.get('agent/created')?.(second)
       live.push(second)
       expect(registry!.getAll(second).map((entry) => entry.name)).toEqual([...CHERRY_TOOL_NAMES])
+      // The OTHER host event: a preset selection must set the agent too.
+      const preset = { id: 'agent-3', session: { header: { cwd: '/w/one' } } }
+      ctx.onHandlers.get('agent-preset/selected')?.(preset)
+      live.push(preset)
+      expect(registry!.getAll(preset).map((entry) => entry.name)).toEqual([...CHERRY_TOOL_NAMES])
 
       // A scope save is answered by `recompute()`, which must REWRITE the sets:
       // the host captured the names for the step that already started.

@@ -92,34 +92,4 @@ describe('CherryToolRegistry', () => {
     expect(registry.getAll(one).map((entry) => entry.name)).toEqual(['a'])
   })
 
-  it('①g an included source is read at every query and released by its own disposer', () => {
-    const registry = new CherryToolRegistry()
-    registry.register(tool('own'))
-    const sourceTools = [tool('x')]
-    const source = {
-      get: (name: string) => sourceTools.find((entry) => entry.name === name),
-      getAll: () => sourceTools,
-    }
-    const release = registry.include(source)
-    expect(registry.getAll().map((entry) => entry.name)).toEqual(['own', 'x'])
-    expect(registry.get('x')?.name).toBe('x')
-    sourceTools.push(tool('y'))
-    expect(registry.getAll().map((entry) => entry.name)).toEqual(['own', 'x', 'y'])
-    release()
-    expect(registry.getAll().map((entry) => entry.name)).toEqual(['own'])
-  })
-
-  it('①h a set filters included entries too', () => {
-    const registry = new CherryToolRegistry()
-    const one = agent('one')
-    const source = {
-      get: (name: string) => (name === 'x' ? tool('x') : undefined),
-      getAll: () => [tool('x')],
-    }
-    registry.include(source)
-    registry.set(one, ['x'])
-    expect(registry.getAll(one).map((entry) => entry.name)).toEqual(['x'])
-    expect(registry.get('x', one)?.name).toBe('x')
-    expect(registry.getAll(agent('two'))).toEqual([])
-  })
 })

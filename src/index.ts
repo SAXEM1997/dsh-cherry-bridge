@@ -1220,6 +1220,8 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
     applyToAgents: canInclude
       ? (agents, visibleFor) => {
           for (const agent of agents) {
+            // A primitive cannot key the registry's WeakMap; the host's agents
+            // are objects, so a malformed entry is skipped, never crashed on.
             if (typeof agent !== 'object' || agent === null) continue
             registry.set(agent, visibleFor(agent) ? governedNames : [])
           }

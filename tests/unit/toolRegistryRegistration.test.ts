@@ -41,7 +41,7 @@ function collectingCtx(calls: string[]): CherryToolsContext {
 }
 
 describe('registerCherryTools on the registry seam', () => {
-  it('①i registers the family into a CherryToolRegistry and leaves ctx.tools.register alone', () => {
+  it('①a registers the family into a CherryToolRegistry and leaves ctx.tools.register alone', () => {
     const registry = new CherryToolRegistry()
     const calls: string[] = []
     const dispose = registerCherryTools(collectingCtx(calls), deps, {}, undefined, registry)
@@ -51,7 +51,7 @@ describe('registerCherryTools on the registry seam', () => {
     expect(registry.getAll()).toEqual([])
   })
 
-  it('①j keeps the old `when` path when no registry is supplied', () => {
+  it('①b keeps the old `when` path when no registry is supplied', () => {
     const calls: string[] = []
     const dispose = registerCherryTools(collectingCtx(calls), deps, {}, () => true)
     expect(calls).toEqual([...CHERRY_TOOL_NAMES])

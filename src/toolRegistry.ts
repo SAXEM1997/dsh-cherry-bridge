@@ -25,7 +25,7 @@
 import type { CherryToolDefinition } from './tools.js'
 
 /** The read face an included registry must provide (`ToolRegistry.get/getAll`). */
-export interface ToolRegistrySource {
+export interface ToolRegistryView {
   get(name: string, scope?: object): CherryToolDefinition | undefined
   getAll(scope?: object): readonly CherryToolDefinition[]
 }
@@ -34,10 +34,8 @@ export interface ToolRegistrySource {
  * The plugin's `AgentToolRegistry` equivalent: a name-keyed set of definitions
  * with a per-agent visibility filter.
  */
-export class CherryToolRegistry {
+export class CherryToolRegistry implements ToolRegistryView {
   readonly #tools = new Map<string, CherryToolDefinition>()
-  /** Insertion-ordered; `get`/`getAll` read each source at every query. */
-  readonly #sources = new Map<ToolRegistrySource, true>()
   readonly #added = new WeakMap<object, ReadonlySet<string>>()
 
   /**
@@ -55,18 +53,6 @@ export class CherryToolRegistry {
     this.#tools.set(tool.name, tool)
     return () => {
       if (this.#tools.get(tool.name) === tool) this.#tools.delete(tool.name)
-    }
-  }
-
-  /**
-   * Read another registry's entries at every query.
-   *
-   * @returns the disposer that removes exactly this inclusion.
-   */
-  include(source: ToolRegistrySource): () => void {
-    this.#sources.set(source, true)
-    return () => {
-      this.#sources.delete(source)
     }
   }
 
@@ -89,13 +75,7 @@ export class CherryToolRegistry {
    */
   get(name: string, scope?: object): CherryToolDefinition | undefined {
     if (scope !== undefined && this.#added.get(scope)?.has(name) !== true) return undefined
-    const own = this.#tools.get(name)
-    if (own !== undefined) return own
-    for (const source of this.#sources.keys()) {
-      const found = source.get(name, scope)
-      if (found !== undefined) return found
-    }
-    return undefined
+    return this.#tools.get(name)
   }
 
   /**
@@ -104,10 +84,7 @@ export class CherryToolRegistry {
    * @param scope - an agent; omitted selects the unscoped view.
    */
   getAll(scope?: object): readonly CherryToolDefinition[] {
-    const all = [
-      ...this.#tools.values(),
-      ...[...this.#sources.keys()].flatMap((source) => source.getAll(scope)),
-    ]
+    const all = [...this.#tools.values()]
     if (scope === undefined) return all
     const names = this.#added.get(scope)
     return names === undefined ? [] : all.filter((tool) => names.has(tool.name))

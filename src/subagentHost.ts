@@ -303,6 +303,9 @@ export function createSubagentHost(parts: {
       ): { release: () => void } | { problem: SubagentToolProblem } => {
         const registry = parts.registry
         if (registry === undefined && tools === undefined) return { problem: { code: 'no-tools-service' } }
+        // The old path needs `tools`; the guard above and the registry branch
+        // below together guarantee it is present there.
+        const toolService = tools as NonNullable<typeof tools>
         const startActivation = service.startActivation
         // A service with no `startActivation` cannot honour the tool: registering
         // it would promise the model a delegation that throws on every call.
@@ -314,8 +317,7 @@ export function createSubagentHost(parts: {
         // The 0.3.0 registry path has no `when` at all: the scope host's
         // `set(agent, names)` is the visibility, so the probe does not apply.
         if (registry === undefined && allowedFor !== undefined) {
-          if (tools === undefined) return { problem: { code: 'no-tools-service' } }
-          if (typeof tools.resolve !== 'function') return { problem: { code: 'no-step-condition' } }
+          if (typeof toolService.resolve !== 'function') return { problem: { code: 'no-step-condition' } }
         }
         const definition = createCherrySubagentTool({
           // SUB-04: the CONFIGURED names. A hardcoded literal here would make
@@ -335,12 +337,11 @@ export function createSubagentHost(parts: {
         // The 0.3.0 seam: the registry's per-agent set already names this tool
         // (`cherryScopeToolNames`), so registration carries no condition.
         if (registry !== undefined) return { release: registry.register(definition) }
-        if (tools === undefined) return { problem: { code: 'no-tools-service' } }
         // No predicate ⇒ ONE argument: an unconditional registration, the shape
         // every host already understands.
-        if (allowedFor === undefined) return { release: tools.register(definition) }
+        if (allowedFor === undefined) return { release: toolService.register(definition) }
         return {
-          release: tools.register(definition, {
+          release: toolService.register(definition, {
             when: (context) => {
               try {
                 return allowedFor(context.agent.id)
