@@ -1,11 +1,7 @@
 /**
  * `registerCherryTools` on the 0.3.0 seam: the family goes into the
- * `CherryToolRegistry` instead of `ctx.tools.register(definition, { when })`.
- *
- * The registry is included in `ctx.tools` by the assembly, not by this
- * function, so the test's fake registry only needs to observe that
- * `tools.register` is NOT called on the new path — the old path must keep
- * working unchanged for 0.2.x hosts.
+ * `CherryToolRegistry` the caller supplies. The old `ctx.tools.register`
+ * `{ when }` path was removed with 0.2.x support.
  */
 import { describe, expect, it } from 'vitest'
 import { DeviceStore } from '../../src/deviceStore.js'
@@ -29,11 +25,11 @@ const deps: CherryToolsDeps = {
   },
 }
 
-function collectingCtx(calls: string[]): CherryToolsContext {
+function collectingCtx(calls: number[]): CherryToolsContext {
   return {
     tools: {
-      register(definition) {
-        calls.push(definition.name)
+      include(registry) {
+        calls.push(registry.getAll().length)
         return () => {}
       },
     },
@@ -41,20 +37,28 @@ function collectingCtx(calls: string[]): CherryToolsContext {
 }
 
 describe('registerCherryTools on the registry seam', () => {
-  it('①a registers the family into a CherryToolRegistry and leaves ctx.tools.register alone', () => {
+  it('①a registers the family into a CherryToolRegistry and leaves ctx.tools alone', () => {
     const registry = new CherryToolRegistry()
-    const calls: string[] = []
-    const dispose = registerCherryTools(collectingCtx(calls), deps, {}, undefined, registry)
+    const calls: number[] = []
+    const dispose = registerCherryTools(collectingCtx(calls), deps, {}, registry)
     expect(calls).toEqual([])
     expect(registry.getAll().map((entry) => entry.name)).toEqual([...CHERRY_TOOL_NAMES])
     dispose()
     expect(registry.getAll()).toEqual([])
   })
 
-  it('①b keeps the old `when` path when no registry is supplied', () => {
-    const calls: string[] = []
-    const dispose = registerCherryTools(collectingCtx(calls), deps, {}, () => true)
-    expect(calls).toEqual([...CHERRY_TOOL_NAMES])
+  it('①b disposal removes only the family registrations', () => {
+    const registry = new CherryToolRegistry()
+    const unrelated = registry.register({
+      name: 'unrelated',
+      description: 'kept across disposal',
+      execute: async () => undefined,
+    } as never)
+    const dispose = registerCherryTools({}, deps, {}, registry)
+    expect(registry.getAll().some((entry) => entry.name === 'unrelated')).toBe(true)
     dispose()
+    expect(registry.getAll().map((entry) => entry.name)).toEqual(['unrelated'])
+    unrelated()
+    expect(registry.getAll()).toEqual([])
   })
 })

@@ -12,6 +12,7 @@ import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakeMessageRecord, FakePartRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #105: consume `agent.messages.list`'s paged-message-summary arm when —
@@ -27,20 +28,15 @@ import type { FakeCherryOptions, FakeMessageRecord, FakePartRecord } from '../lo
 
 interface FakeCtx extends CherryToolsContext {
   readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
 }
 
 function makeCtx(): FakeCtx {
-  const definitions: CherryToolDefinition[] = []
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -156,7 +152,7 @@ async function makeRig(options: FakeCherryOptions = {}): Promise<Rig> {
       throw new Error('the paged-summaries suite never evicts')
     },
   } as unknown as CherryToolsDeps
-  registerCherryTools(ctx, deps, {})
+  registerCherryTools(ctx, deps, {}, ctx.registry)
 
   const connection = connect('dev-A')
   await connection.connect()

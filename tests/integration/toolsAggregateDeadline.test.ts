@@ -19,6 +19,7 @@ import type {
 } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakeMessageRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #21 (item 1): a WAIT ANSWER's assembly has ONE absolute deadline.
@@ -145,7 +146,7 @@ async function makeRig(options: FakeCherryOptions = {}, rigOptions: RigOptions =
       throw new Error('the aggregate-deadline suite never evicts')
     },
   }
-  registerCherryTools(ctx, deps, rigOptions.engine ?? {})
+  registerCherryTools(ctx, deps, rigOptions.engine ?? {}, ctx.registry)
   await connect('dev-A').connect()
 
   const tool = (name: string): CherryToolDefinition => {
@@ -171,18 +172,15 @@ async function makeRig(options: FakeCherryOptions = {}, rigOptions: RigOptions =
   return rig
 }
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }

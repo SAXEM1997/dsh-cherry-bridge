@@ -22,6 +22,8 @@ import { FakeRequest, FakeResponse, type FakeRequestInit as RequestInitLike } fr
 import { ToolScopeState } from '../../src/toolScope.js'
 import type { WorkspaceRegistryLike } from '../../src/toolScope.js'
 import { createToolScopeHost } from '../../src/toolScopeHost.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
+import type { CherryToolDefinition } from '../../src/tools.js'
 import type { ScopeHostContext, ScopeInjectedContext, ToolScopeHost } from '../../src/toolScopeHost.js'
 import { FakeToolHost } from '../helpers/fakeToolHost.js'
 import type { FakeAgentSeed, FakeCapability, FakeWorkspace } from '../helpers/fakeToolHost.js'
@@ -159,19 +161,28 @@ function makeFixture(options: FixtureOptions = {}): ScopeHttpFixture {
   let recomputeCalls = 0
 
   const state = new ToolScopeState({ file: scopeFile, log: (message) => logs.push(message) })
+  const registry = new CherryToolRegistry()
+  fake.root.tools?.include?.(registry)
 
   const host = createToolScopeHost({
     scope: state,
     names,
-    registerTools: (visibleFor) => {
+    registerTools: () => {
       const disposers = names.map((name) =>
-        fake.root.tools!.register(
-          { name, description: `fixture ${name}`, execute: async () => undefined },
-          visibleFor === undefined ? undefined : { when: (context) => visibleFor(context.agent) },
-        ),
+        registry.register({
+          name,
+          description: `fixture ${name}`,
+          execute: async () => undefined,
+        } as unknown as CherryToolDefinition),
       )
       return () => {
         for (const dispose of disposers) dispose()
+      }
+    },
+    applyToAgents: (agents, visibleFor) => {
+      for (const agent of agents) {
+        if (typeof agent !== 'object' || agent === null) continue
+        registry.set(agent, visibleFor(agent) ? names : [])
       }
     },
     log: (message) => logs.push(message),

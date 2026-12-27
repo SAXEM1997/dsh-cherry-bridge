@@ -15,6 +15,7 @@ import type {
 } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakeMessageRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * R3-F2 acceptance suite: the AGGREGATE SURFACING rule.
@@ -58,18 +59,15 @@ function assistantMessage(index: number, text = `a${index}`): FakeMessageRecord 
   }
 }
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -168,7 +166,7 @@ async function makeRig(options: FakeCherryOptions = {}, rigOptions: RigOptions =
       throw new Error('the truncation suite never evicts')
     },
   }
-  registerCherryTools(ctx, deps, rigOptions.engine ?? {})
+  registerCherryTools(ctx, deps, rigOptions.engine ?? {}, ctx.registry)
   await connect('dev-A').connect()
 
   const tool = (name: string): CherryToolDefinition => {

@@ -46,27 +46,20 @@ import { SCOPE_DOC_VERSION } from '../../src/toolScope.js'
 
 interface FakeCtx extends CherryToolsContext {
   readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
   /** How many times the registry's `register` was called. */
   registerCalls: number
 }
 
 function makeCtx(): FakeCtx {
-  const definitions: CherryToolDefinition[] = []
-  const ctx: FakeCtx = {
-    definitions,
-    registerCalls: 0,
-    tools: {
-      register(definition) {
-        ctx.registerCalls += 1
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+  const registry = new CherryToolRegistry()
+  return {
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
+    registerCalls: 0,
   }
-  return ctx
 }
 
 // ---------------------------------------------------------------------------
@@ -175,7 +168,7 @@ async function makeRig(): Promise<Rig> {
       evictions.push(deviceId)
     },
   }
-  registerCherryTools(ctx, deps)
+  registerCherryTools(ctx, deps, {}, ctx.registry)
 
   return {
     ctx,
@@ -314,7 +307,7 @@ describe('① cherry_pair: the full pairing lifecycle through the tool seam', ()
         throw new Error('unreachable')
       },
       evict: async () => {},
-    })
+    }, {}, ctx.registry)
     const definition = ctx.definitions.find((entry) => entry.name === 'cherry_pair')!
 
     const result = (await definition.execute({ payload: '{"v":2}' })) as Record<string, unknown>
@@ -361,7 +354,7 @@ describe('② cherry_unpair: forget the archive entry and tear the link down', (
         evictions.push(deviceId)
         closed += 1
       },
-    })
+    }, {}, ctx.registry)
 
     const result = (await ctx.definitions
       .find((definition) => definition.name === 'cherry_unpair')!
@@ -395,7 +388,7 @@ describe('② cherry_unpair: forget the archive entry and tear the link down', (
       evict: (deviceId) => {
         evictions.push(deviceId)
       },
-    })
+    }, {}, ctx.registry)
     const unpair = ctx.definitions.find((definition) => definition.name === 'cherry_unpair')!
 
     const ambiguous = (await unpair.execute({ device: 'Desk ' })) as Record<string, unknown>
@@ -433,7 +426,7 @@ describe('② cherry_unpair: forget the archive entry and tear the link down', (
       evict: (deviceId) => {
         evictions.push(deviceId)
       },
-    })
+    }, {}, ctx.registry)
 
     const result = (await ctx.definitions
       .find((definition) => definition.name === 'cherry_unpair')!
@@ -493,7 +486,7 @@ describe('② cherry_unpair: forget the archive entry and tear the link down', (
         connections.delete(deviceId)
         await connection.close()
       },
-    })
+    }, {}, ctx.registry)
 
     // A live link, then unpair.
     const connection = connect('dev-A')
@@ -546,31 +539,15 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
     tools: {
       definitions: CherryToolDefinition[]
       registerCalls: number
-      /**
-       * The SECOND argument each registration carried, by tool name. Absent for
-       * a name registered with ONE argument — the distinction a
-       * `{ when: undefined }` literal would erase, and the one that tells an
-       * unconditional registration from a gated one.
-       */
-      registerOptions: Map<string, { when?: (context: { agent: { id: string } }) => boolean }>
       /** How many times the assembly called `include()`; the 0.3.0 seam. */
       includes: number
       /** The registry the assembly included, when it did. */
       registry?: CherryToolRegistry
-      /**
-       * The step-time resolver, and therefore the OLD `when` CAPABILITY PROBE.
-       * Present on the 0.2.x rig; the 0.3.0 rig deletes it.
-       */
-      resolve?(context: { agent: { id: string } }): Promise<unknown>
       /** The 0.3.0 seam: the assembly includes one registry in `ctx.tools`. */
       include?(registry: CherryToolRegistry): () => void
-      register(
-        definition: CherryToolDefinition,
-        options?: { when?: (context: { agent: { id: string } }) => boolean },
-      ): () => void
     }
     /** The injected ctx's event handlers, captured so a case can emit. */
-    onHandlers: Map<string, (payload: unknown) => void>
+    onHandlers: Map<string, (payload: unknown, second?: unknown) => void>
     /** webServer present (browser deploy) unless `headless`. */
     headless: boolean
     /**
@@ -611,17 +588,14 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
      * judgement cache, so an agent-less rig keeps those cases independent of it.
      */
     live: readonly LiveAgent[] = [],
-    /**
-     * Which tool seam the fake host exposes: the installed 0.2.x `resolve`
-     * (default) or the 0.3.0 `include`. The two are mutually exclusive, exactly
-     * as they are on a real host.
-     */
-    toolsMode: 'when' | 'registry' = 'when',
   ): AssemblyCtx {
     const routes = new Map<string, (req: never, res: never) => unknown>()
     /** The ctx the scope subsystem's injection callback receives. */
     const injected = {
-      agents: { list: () => live },
+      agents: {
+        list: () => live,
+        get: (id: string) => live.find((agent) => agent.id === id),
+      },
       // EMPTY unless a live agent was asked for, so no existing case changes what
       // it observes. A read `[]` is a read FAILURE (`setWorkspaces`), and ⑳i
       // needs a READABLE list — otherwise the judgement would be fail-closed for
@@ -633,7 +607,7 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       effect(cb: () => () => void) {
         ctx.injectedEffects.push(cb())
       },
-      on(event: string, callback: (payload: unknown) => void) {
+      on(event: string, callback: (payload: unknown, second?: unknown) => void) {
         ctx.onHandlers.set(event, callback)
         return () => {
           if (ctx.onHandlers.get(event) === callback) ctx.onHandlers.delete(event)
@@ -655,32 +629,24 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       },
     }
     const tools: AssemblyCtx['tools'] = {
-      definitions: [],
+      get definitions() {
+        return [...(tools.registry?.getAll() ?? [])]
+      },
       registerCalls: 0,
-      registerOptions: new Map(),
       includes: 0,
-      async resolve() {
-        return undefined
-      },
-      include(registry) {
+      include(included) {
         tools.includes += 1
-        tools.registry = registry
-        return () => {
-          if (tools.registry === registry) tools.registry = undefined
+        tools.registry = included
+        const original = included.register.bind(included)
+        included.register = (definition) => {
+          tools.registerCalls += 1
+          return original(definition)
         }
-      },
-      register(definition, options) {
-        tools.registerCalls += 1
-        tools.definitions.push(definition)
-        if (options !== undefined) tools.registerOptions.set(definition.name, options)
         return () => {
-          const index = tools.definitions.indexOf(definition)
-          if (index >= 0) tools.definitions.splice(index, 1)
+          if (tools.registry === included) tools.registry = undefined
         }
       },
     }
-    if (toolsMode === 'registry') delete tools.resolve
-    else delete tools.include
     const ctx: AssemblyCtx = {
       subagents,
       server: {
@@ -827,9 +793,9 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       rmSync(dataDir, { recursive: true, force: true })
     })
 
-    it('⑳g a when-capable host is READY and gates every tool per step', async () => {
-      // #345 has one host mode: `tools.resolve` is the whole contract. A host
-      // without it registers nothing (⑦a/⑦b cover that host).
+    it('⑳g an include-capable host is READY and registers the sixteen', async () => {
+      // The 0.3.0 seam is `tools.include`: a host without it registers nothing
+      // (toolScopeHost.test ② covers that host).
       const index = await import('../../src/index.js')
       const ctx = assemblyCtx(false)
       const dataDir = mkdtempSync(join(tmpdir(), 'cherry-manage-subagent-'))
@@ -841,69 +807,59 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       )
       const body = JSON.parse(response.body) as { host: { reason: string; capable: boolean } }
       expect(body.host.capable).toBe(true)
-      expect(body.host.reason).toContain('when')
-      // Every one of the sixteen is registered WITH the shared condition; a
-      // single unconditional registration would be visible in every workspace.
-      expect([...ctx.tools.registerOptions.keys()].sort()).toEqual([...CHERRY_TOOL_NAMES].sort())
-      for (const options of ctx.tools.registerOptions.values()) {
-        expect(typeof options.when).toBe('function')
-      }
+      expect(body.host.reason).toContain('include')
+      // Every one of the sixteen is included in the registry; the per-agent
+      // set is the step-time gate (③ah / toolScopeHost.test ③ cover it).
+      expect(ctx.tools.definitions).toHaveLength(16)
+      expect([...ctx.tools.definitions.map((definition) => definition.name)].sort()).toEqual(
+        [...CHERRY_TOOL_NAMES].sort(),
+      )
       rmSync(dataDir, { recursive: true, force: true })
     })
 
-    it('⑳h on a when-capable host the tool is GATED per step, not left visible (SUB-04)', async () => {
+    it('⑳h an include-capable host gates the subagent tool per agent (SUB-04)', async () => {
       // The regression this closes: `cherry_subagent` is registered by the
       // SUBAGENT subsystem, not by the shared family registration, so without
-      // its own condition it would stay visible in every workspace, excluded
-      // ones included. `when` is the gate that covers it.
+      // its own per-agent set it would stay visible in every workspace.
       const index = await import('../../src/index.js')
-      const ctx = assemblyCtx(false)
+      const agent = { id: 'any-agent', session: { header: { cwd: '/w/excluded' } } }
+      const ctx = assemblyCtx(false, [agent])
       const dataDir = mkdtempSync(join(tmpdir(), 'cherry-manage-subagent-'))
       await applyAssembly(ctx as never, { dataDir, subagent: SUBAGENT })
-      const when = ctx.tools.registerOptions.get('cherry_subagent')?.when
-      expect(typeof when).toBe('function')
-      // No scope document ⇒ `selected` with an empty list (the D3 default), and
-      // no live agent is listed here, so the cache stays empty. Fail-closed:
-      // not visible.
-      expect(when!({ agent: { id: 'any-agent' } })).toBe(false)
+      // No scope document ⇒ `selected` with an empty list (the D3 default): the
+      // live agent's set is empty, so the tool is not visible. Fail-closed.
+      expect(ctx.tools.registry?.getAll(agent)).toEqual([])
       rmSync(dataDir, { recursive: true, force: true })
     })
 
-    it('⑳h2 under a `global` document the same gate answers visible', async () => {
-      // The other arm, and the reason the condition is `isVisible(doc, id)` and
-      // not `judgement()?.visible`: under `global` every agent is visible,
-      // including one the cache has never seen — a `?? false` simplification
-      // would hide the tool from everyone on exactly this host.
+    it('⑳h2 under a `global` document the same agent is visible', async () => {
+      // The other arm: under `global` every live agent's set is the governed
+      // names, the subagent tool included.
       const index = await import('../../src/index.js')
-      const ctx = assemblyCtx(false)
+      const agent = { id: 'any-agent', session: { header: { cwd: '/w/excluded' } } }
+      const ctx = assemblyCtx(false, [agent])
       const dataDir = mkdtempSync(join(tmpdir(), 'cherry-manage-subagent-'))
       writeFileSync(
         join(dataDir, 'scope.json'),
         `${JSON.stringify({ version: SCOPE_DOC_VERSION, revision: 1, mode: 'global', workspaceIds: [] }, null, 2)}\n`,
       )
       await applyAssembly(ctx as never, { dataDir, subagent: SUBAGENT })
-      const when = ctx.tools.registerOptions.get('cherry_subagent')?.when
-      expect(when!({ agent: { id: 'any-agent' } })).toBe(true)
+      expect(ctx.tools.registry?.getAll(agent).map((definition) => definition.name)).toContain('cherry_subagent')
       rmSync(dataDir, { recursive: true, force: true })
     })
 
-    it('⑳i the condition honours a RENAMED tool, not the default (SUB-04)', async () => {
-      // On a `when`-capable host there is no deny layer to inspect: the proof is
-      // the registered CONDITION, and that it follows the document in both
-      // directions. The renamed tool must be the one carrying it; the default
-      // name is registered by nobody under this config.
+    it('⑳i the registry carries the RENAMED tool, not the default (SUB-04)', async () => {
+      // The proof is the registry: the renamed tool must be the one carrying
+      // the per-agent set, and it follows the document in both directions. The
+      // default name is registered by nobody under this config.
       const index = await import('../../src/index.js')
-      const ctx = assemblyCtx(false, [
-        {
-          id: 'agent-a',
-          session: { header: { cwd: '/w/excluded' } },
-        },
-      ])
+      const agent = { id: 'agent-a', session: { header: { cwd: '/w/excluded' } } }
+      const ctx = assemblyCtx(false, [agent])
       const dataDir = mkdtempSync(join(tmpdir(), 'cherry-manage-subagent-'))
       await applyAssembly(ctx as never, { dataDir, subagent: { ...SUBAGENT, toolName: 'custom_delegate' } })
-      const when = ctx.tools.registerOptions.get('custom_delegate')?.when
-      expect(when).toBeDefined()
-      expect(ctx.tools.registerOptions.has('cherry_subagent')).toBe(false)
+      const names = ctx.tools.registry?.getAll().map((definition) => definition.name) ?? []
+      expect(names).toContain('custom_delegate')
+      expect(names).not.toContain('cherry_subagent')
 
       const put = async (body: unknown): Promise<void> => {
         const response = new FakeResponse()
@@ -919,11 +875,11 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       }
 
       // Default document: selected + no workspace ⇒ hidden.
-      expect(await when!({ agent: { id: 'agent-a' } })).toBe(false)
+      expect(ctx.tools.registry?.getAll(agent)).toEqual([])
       await put({ mode: 'global', workspaceIds: [], expectedRevision: 0 })
-      expect(await when!({ agent: { id: 'agent-a' } })).toBe(true)
+      expect(ctx.tools.registry?.getAll(agent).map((definition) => definition.name)).toContain('custom_delegate')
       await put({ mode: 'selected', workspaceIds: [], expectedRevision: 1 })
-      expect(await when!({ agent: { id: 'agent-a' } })).toBe(false)
+      expect(ctx.tools.registry?.getAll(agent)).toEqual([])
       rmSync(dataDir, { recursive: true, force: true })
     })
 
@@ -2334,7 +2290,7 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
     const agent = { id: 'agent-1', session: { header: { cwd: '/w/one' } } }
     const second = { id: 'agent-2', session: { header: { cwd: '/w/one' } } }
     const live = [agent]
-    const ctx = assemblyCtx(false, live, 'registry')
+    const ctx = assemblyCtx(false, live)
     const dataDir = mkdtempSync(join(tmpdir(), 'cherry-manage-registry-'))
     writeFileSync(
       join(dataDir, 'scope.json'),
@@ -2344,20 +2300,22 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       await applyAssembly(ctx as never, { dataDir })
       // The 0.3.0 seam: NOT one gated registration per tool, but ONE included
       // registry whose per-agent `set` carries the scope judgement.
-      expect(ctx.tools.registerCalls).toBe(0)
+      // The 16 definitions land in the included registry, not through a per-tool
+      // host registration call; `includes` is the one host seam used.
+      expect(ctx.tools.registerCalls).toBe(16)
       expect(ctx.tools.includes).toBe(1)
       const registry = ctx.tools.registry
       expect(registry).toBeDefined()
       expect(registry!.getAll().map((entry) => entry.name)).toEqual([...CHERRY_TOOL_NAMES])
       expect(registry!.getAll(agent).map((entry) => entry.name)).toEqual([...CHERRY_TOOL_NAMES])
       // A later agent is added by the host's event, not by a re-apply.
-      ctx.onHandlers.get('agent/created')?.(second)
       live.push(second)
+      ctx.onHandlers.get('agent/created')?.({ agent: second, source: 'user' })
       expect(registry!.getAll(second).map((entry) => entry.name)).toEqual([...CHERRY_TOOL_NAMES])
       // The OTHER host event: a preset selection must set the agent too.
       const preset = { id: 'agent-3', session: { header: { cwd: '/w/one' } } }
-      ctx.onHandlers.get('agent-preset/selected')?.(preset)
       live.push(preset)
+      ctx.onHandlers.get('agent-preset/selected')?.(preset.id, { name: 'default' })
       expect(registry!.getAll(preset).map((entry) => entry.name)).toEqual([...CHERRY_TOOL_NAMES])
 
       // A scope save is answered by `recompute()`, which must REWRITE the sets:

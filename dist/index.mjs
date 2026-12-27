@@ -1752,11 +1752,17 @@ function normalizeWorkspaceId(value) {
 * no usable id or path is `undefined` and is dropped by the caller, while
 * `sessionIds` that is not an array degrades to `[]` rather than throwing.
 */
-function toScopeWorkspace(raw) {
+function toScopeWorkspace(raw, registry) {
 	if (!isRecord$3(raw)) return void 0;
 	const id = usableText(raw.id);
 	if (id === void 0) return void 0;
-	const path = usableText(raw.path);
+	let path = usableText(raw.path);
+	if (path === void 0) {
+		const environmentId = usableText(raw.defaultEnvironmentId);
+		if (environmentId !== void 0 && registry?.environments !== void 0) try {
+			path = usableText(registry.environments.mainDirectory(environmentId));
+		} catch {}
+	}
 	if (path === void 0) return void 0;
 	return {
 		id,
@@ -1768,8 +1774,8 @@ function toScopeWorkspace(raw) {
 /** The one version-guard sentence the save refusal and the degraded note share. */
 const SCOPE_VERSION_GUARD = "作用域文档版本与本插件支持的不一致（高于或低于皆同一条守卫）：本插件支持 version 1";
 /** The normalized form `setWorkspaces` stores, computed without mutating state. */
-function normalizeWorkspaceList(list) {
-	return list.map((raw) => toScopeWorkspace(raw)).filter((workspace) => workspace !== void 0);
+function normalizeWorkspaceList(list, registry) {
+	return list.map((raw) => toScopeWorkspace(raw, registry)).filter((workspace) => workspace !== void 0);
 }
 /**
 * The visibility strictness order (B9), and the single implementation of it that
@@ -2044,7 +2050,7 @@ var ToolScopeState = class {
 	* and the `workspace-list` note is recorded right here, once, and nowhere
 	* else.
 	*/
-	setWorkspaces(list) {
+	setWorkspaces(list, registry) {
 		if (list === void 0 || list.length === 0) {
 			this.#listState = "unavailable";
 			this.#workspaces = [];
@@ -2056,7 +2062,7 @@ var ToolScopeState = class {
 		}
 		this.#listState = "read";
 		this.#clearDegraded("workspace-list");
-		this.#workspaces = normalizeWorkspaceList(list);
+		this.#workspaces = normalizeWorkspaceList(list, registry);
 	}
 	/**
 	* The normalized registry list; `[]` for both 未读 and 读失败.
@@ -2111,7 +2117,7 @@ var ToolScopeState = class {
 		} catch (error) {
 			this.#warn("工作区注册表 list() 抛出，按 B16 视为列表不可用（判定 fail-closed，写侧拒绝）", error);
 		}
-		this.setWorkspaces(listed);
+		this.setWorkspaces(listed, registry);
 		if (!listAvailable) {
 			this.#pathMap = /* @__PURE__ */ new Map();
 			this.#judgements = /* @__PURE__ */ new Map();
@@ -2128,7 +2134,7 @@ var ToolScopeState = class {
 				this.#warn(`工作区注册表项 ${workspace.path} 的路径解析失败（resolveByPath reject）；本轮跳过该项，其余项与全部 agent 的判定不受影响`, error);
 				continue;
 			}
-			const resolved = entity === void 0 ? void 0 : toScopeWorkspace(entity);
+			const resolved = entity === void 0 ? void 0 : toScopeWorkspace(entity, registry);
 			if (resolved === void 0) continue;
 			pathMap.set(resolved.path, resolved.id);
 		}
@@ -2184,48 +2190,32 @@ var ToolScopeState = class {
 		return this.#judgements.get(agentId);
 	}
 	/**
-	* "May this agent's step be offered the scope-governed tools at all?" — the
-	* one predicate the delegation tool is registered with
-	* (`ctx.tools.register(definition, { when })`), read at STEP time.
+	* "May this agent be offered the scope-governed tools at all?" — the
+	* id-only view of the judgement, kept for callers that hold no Agent object.
 	*
 	* It is a COMPOSITION of the two things this class already owns, never a
 	* second judgement: {@link isVisible} over the current document and the
-	* agent's own `workspaceId`. A cache miss passes `undefined` straight through,
-	* which is the documented fail-closed reading — `global` answers `true` for
-	* any id including that one, `selected` answers `false`. That fallback is the
-	* whole reason this is a method instead of `judgement()?.visible`: an agent
+	* agent's own `workspaceId`. A cache miss passes `undefined` straight
+	* through, which is the documented fail-closed reading — `global` answers
+	* `true` for any id including that one, `selected` answers `false`. An agent
 	* the cache has never seen is exactly the window before the first judgement
-	* lands, and that step must fail closed rather than throw.
+	* lands, and it must fail closed rather than throw.
 	*
-	* LATE-BOUND BY CONSTRUCTION: the caller captures the closure once, at
-	* assembly, and the host calls it per step. Nothing here is cached, so a
-	* config save or a `rebuild()` changes the answer for the very next step.
-	*
-	* ONE DELIBERATE DIVERGENCE from the sixteen tools' condition, which
-	* composes `judgement(agent.id) ?? resolveNow(agent)`: this reads the
-	* GENERATION ONLY.
-	* So a brand-new agent in a permitted workspace answers `false` until the
-	* async round that judges it lands — the other sixteen tools are offered on
-	* its first step and this one is not. It self-heals on the next round, and it
-	* fails on the STRICTER side, which is the only direction this is allowed to
-	* diverge in: `when` is consulted inside step preparation, where an
-	* unresolved agent must not be read as permission. Adding `resolveNow` here
-	* would close the gap and would also need the agent's `cwd` at this seam;
-	* it was left out so the two gates differ by being conservative, not by
-	* disagreeing about a judged agent.
+	* LATE-BOUND BY CONSTRUCTION: nothing here is cached beyond the generation,
+	* so a config save or a `rebuild()` changes the answer immediately.
 	*/
 	visibleFor(agentId) {
 		return isVisible(this.doc(), this.judgement(agentId)?.workspaceId);
 	}
 	/**
-	* The same question answered with the AGENT in hand (#343) — the predicate the
-	* sixteen tools are registered with when the host supports step-time `when`.
+	* The same question answered with the AGENT in hand (#343) — the predicate
+	* the scope host hands to the included registry's per-agent `set`.
 	*
-	* It composes the cached judgement with {@link resolveNow}: `when` HAS the
-	* agent (and therefore its `cwd`), so a brand-new agent is judged on its first
-	* step instead of waiting for the async generation. A genuinely unresolved
-	* `cwd` (only realpath can decide) still answers fail-closed until the next
-	* rebuild lands, which is the documented conservative direction.
+	* It composes the cached judgement with {@link resolveNow}: the Agent carries
+	* its `cwd`, so a brand-new agent is judged on its first evaluation instead
+	* of waiting for the async generation. A genuinely unresolved `cwd` (only
+	* realpath can decide) still answers fail-closed until the next rebuild
+	* lands, which is the documented conservative direction.
 	*/
 	visibleForAgent(agent) {
 		return isVisible(this.doc(), (this.judgement(agent.id) ?? this.resolveNow(agent))?.workspaceId);
@@ -2416,7 +2406,7 @@ var ToolScopeState = class {
 			return judged(round.doc, agent, "unresolved", void 0, `cwd ${cwd} 本次解析失败（注册表未就绪或 realpath 失败）`);
 		}
 		if (entity === void 0) return judged(round.doc, agent, "no-match", void 0, `宿主不拥有目录 ${cwd}（resolveByPath 返回 undefined），不属任何已注册工作区（D7）`);
-		const resolved = toScopeWorkspace(entity);
+		const resolved = toScopeWorkspace(entity, round.registry);
 		return (resolved === void 0 ? void 0 : this.#byCanonicalPath(round.doc, round.workspaces, agent, resolved.path, round.pathMap)) ?? judged(round.doc, agent, "no-match", void 0, `cwd ${cwd} 解析成功但不属任何已注册工作区（D7）`);
 	}
 	/** The workspace id, plus its title when this generation's list carries one. */
@@ -6680,14 +6670,13 @@ var SessionSubscriptions = class {
 * The capability advertisement of an out-of-process backend: none.
 *
 * A child in another process cannot honour parent-enforced start features
-* (`agentOptions` / `agentPreset` / `outputSchema` / `maxDepth`), so the runtime
+* (`agentOptions` / `agentPreset` / `maxDepth`), so the runtime
 * rejects a request needing any of them BEFORE `start` runs. Advertising one we
 * cannot honour would accept the request and silently ignore it.
 */
 const NO_START_CAPABILITIES = Object.freeze({
 	agentOptions: false,
 	agentPreset: false,
-	outputSchema: false,
 	depthLimit: false
 });
 /**
@@ -8728,35 +8717,18 @@ function cherryScopeToolNames(toolName = CHERRY_SUBAGENT_TOOL_DEFAULT) {
 * (`src` is published on purpose, see AGENTS.md → Build facts), so they are a
 * compatibility commitment — which is why this seam is kept minimal.
 */
-function registerCherryToolsWithEngine(ctx, deps, options = {}, shared = void 0, visibleFor, registry) {
-	const tools = ctx.tools;
-	if (tools === void 0 && registry === void 0) {
-		console.warn("[cherry-remote] ctx.tools is unavailable; the cherry_* tools were not registered");
-		return {
-			dispose: () => {},
-			engine: shared
-		};
-	}
+function registerCherryToolsWithEngine(ctx, deps, options = {}, shared = void 0, registry) {
 	const engine = shared ?? new CherryToolEngine(deps, options);
 	const definitions = engine.definitions();
-	if (registry !== void 0) {
-		const disposers = definitions.map((definition) => registry.register(definition));
-		return {
-			engine,
-			dispose: () => {
-				for (const dispose of disposers) dispose();
-			}
-		};
+	const disposers = [];
+	try {
+		for (const definition of definitions) disposers.push(registry.register(definition));
+	} catch (error) {
+		for (const dispose of disposers.reverse()) try {
+			dispose();
+		} catch {}
+		throw error;
 	}
-	const toolService = tools;
-	const registration = visibleFor === void 0 ? void 0 : { when: (context) => {
-		try {
-			return visibleFor(context.agent);
-		} catch {
-			return false;
-		}
-	} };
-	const disposers = definitions.map((definition) => registration === void 0 ? toolService.register(definition) : toolService.register(definition, registration));
 	return {
 		engine,
 		dispose: () => {
@@ -14514,14 +14486,12 @@ function createCherrySubagentTool(parts) {
 				subagentId: (await parts.startActivation({
 					provider: parts.providerName,
 					label,
-					request: {
-						...cwd === void 0 ? {} : { cwd },
-						prompt: [{
-							type: "text",
-							text
-						}],
-						parent
-					},
+					...cwd === void 0 ? {} : { cwd },
+					prompt: [{
+						type: "text",
+						text
+					}],
+					parent,
 					signal: exec.signal,
 					delivery: "parent"
 				})).childId,
@@ -14555,7 +14525,6 @@ const INJECT_KEYS$1 = ["subagents"];
 function createSubagentHost(parts) {
 	const log = parts.log ?? (() => {});
 	const resolution = parts.resolution;
-	const allowedFor = parts.allowedFor;
 	let status = resolution.kind === "disabled" ? {
 		state: "pending",
 		reason: { code: "disabled" }
@@ -14574,43 +14543,27 @@ function createSubagentHost(parts) {
 		mount(ctx) {
 			if (resolution.kind === "disabled") return () => {};
 			if (resolution.kind === "invalid") return () => {};
-			const tools = ctx.tools;
 			/**
 			* Register the model-facing tool against the service we just registered a
 			* provider on.
 			*
-			* Each refusal names its OWN cause: "the host has no tool registry" and
-			* "the seam cannot start an activation" send an operator to different
-			* places, and collapsing them into one `undefined` is how a reason string
-			* starts lying.
+			* The refusal names its OWN cause: a seam that cannot start an
+			* activation is a host-version mismatch, while a registry refusal is a
+			* name collision the host reports itself.
 			*
 			* @returns the tool's disposer, or the reason there is none.
 			*/
 			const registerTool = (service) => {
 				const registry = parts.registry;
-				if (registry === void 0 && tools === void 0) return { problem: { code: "no-tools-service" } };
-				const toolService = tools;
 				const startActivation = service.startActivation;
 				if (typeof startActivation !== "function") return { problem: { code: "no-start-activation" } };
-				if (registry === void 0 && allowedFor !== void 0) {
-					if (typeof toolService.resolve !== "function") return { problem: { code: "no-step-condition" } };
-				}
 				const definition = createCherrySubagentTool({
 					toolName: resolution.config.toolName,
 					providerName: resolution.config.providerName,
 					resolveDevice: (cwd) => resolveTargetDevice(resolution.config.target, resolution.config.routes, cwd),
 					startActivation: (spec) => startActivation.call(service, spec)
 				});
-				if (registry !== void 0) return { release: registry.register(definition) };
-				if (allowedFor === void 0) return { release: toolService.register(definition) };
-				return { release: toolService.register(definition, { when: (context) => {
-					try {
-						return allowedFor(context.agent.id);
-					} catch (error) {
-						log("[cherry-remote] 子智能体工具的作用域判定抛错；本轮按不可见处理", error);
-						return false;
-					}
-				} }) };
+				return { release: registry.register(definition) };
 			};
 			const register = (service) => {
 				if (service === void 0) {
@@ -14717,46 +14670,12 @@ function createSubagentHost(parts) {
 const EFFECT_LABEL = "cherry-remote.tool-scope()";
 /** The neutral waiting wording: `pending` must never read as "the host refuses". */
 const PENDING_REASON = "等待宿主注入 agents / workspaceRegistry";
-/** `ready` for either seam: 0.2.x `resolve` or 0.3.0 `include`. */
-const READY_REASON = "宿主支持按 Agent 的工具可见性（0.2.x 的步骤级 when / tools.resolve，或 0.3.0 的 tools.include）";
+/** `ready` for the 0.3.0 `include` seam. */
+const READY_REASON = "宿主支持按 Agent 的工具可见性（0.3.0 的 tools.include）";
 /** Reported after a released mount: neutral, never a stale `ready`. */
 const RELEASED_REASON = "作用域挂载已释放";
 /** The two dependency keys this subsystem gates on. They enter ONE `inject` call. */
 const INJECT_KEYS = ["agents", "workspaceRegistry"];
-/**
-* Runs ONE aggregate registration entry — `register(ledgerCtx)` — and guarantees
-* that a FAILED registration leaves nothing behind.
-*
-* The aggregate contract is `() => () => void`: the disposer is only ever handed
-* back on SUCCESS. A factory that registers three tools and then throws (a host
-* that refuses the fourth registration, or a name a previous assembly leaked)
-* therefore leaves those three with NO handle at all — its own local disposers
-* array never escapes, and no layer above it can release them. That is a leak
-* the caller cannot clean up, so it is closed here, at the single entry point
-* both the assembly and the fixtures go through: every `register()` disposer is
-* ledgered, and a throw releases the partial set before it travels on.
-*
-* On success the ledger stays out of the way: the returned aggregate disposer
-* owns every registration. The second `options` argument is FORWARDED: dropping
-* it here silently made every `when` registration unconditional (#343).
-*/
-function registerAtomically(ctx, register) {
-	const releases = [];
-	const tools = ctx.tools;
-	const ledger = tools === void 0 ? ctx : { tools: { register: (definition, options) => {
-		const release = tools.register(definition, options);
-		releases.push(release);
-		return release;
-	} } };
-	try {
-		return register(ledger);
-	} catch (error) {
-		for (const release of releases.splice(0)) try {
-			release();
-		} catch {}
-		throw error;
-	}
-}
 function describeError(error) {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -14775,13 +14694,9 @@ function createToolScopeHost(deps) {
 			capable: false,
 			reason: UNSUPPORTED_REASON("tools")
 		};
-		if (typeof tools.register !== "function") return {
+		if (typeof tools.include !== "function") return {
 			capable: false,
-			reason: UNSUPPORTED_REASON("tools.register")
-		};
-		if (typeof tools.include !== "function" && typeof tools.resolve !== "function") return {
-			capable: false,
-			reason: UNSUPPORTED_REASON("tools.include / tools.resolve（需要 dsh-tools ≥ 0.3.0-rc.1 的 include，或 0.2.2-rc.1 的 resolve）")
+			reason: UNSUPPORTED_REASON("tools.include（需要 dsh-tools ≥ 0.3.0-rc.1）")
 		};
 		return {
 			capable: true,
@@ -14789,7 +14704,7 @@ function createToolScopeHost(deps) {
 		};
 	}
 	function UNSUPPORTED_REASON(missing) {
-		return `宿主缺 ${missing}，无法做到“注册即可隐藏” ⇒ scope 子系统不注册任何工具（fail-closed），这 ${names.length} 个受治理的名字装不上步骤级条件；实验性委托工具由子智能体子系统注册，其可见性由它自己的步骤级闸门决定`;
+		return `宿主缺 ${missing}，无法做到“注册即可隐藏” ⇒ scope 子系统不注册任何工具（fail-closed），这 ${names.length} 个受治理的名字装不上按 Agent 的可见性集合；实验性委托工具由子智能体子系统注册，其可见性由同一个 registry 的 set 决定`;
 	}
 	function projectAgent(raw) {
 		if (typeof raw !== "object" || raw === null) return void 0;
@@ -14820,22 +14735,41 @@ function createToolScopeHost(deps) {
 		return rawAgents(state).map((entry) => projectAgent(entry)).filter((agent) => agent !== void 0);
 	}
 	/**
-	* The 0.3.0 write: hand every live agent to the registry through the SAME
-	* predicate the old path passed as `when`.
+	* The `agent-preset/selected` event names the SESSION, not the Agent: resolve
+	* it through the registry's id lookup (0.4) or a `list()` scan (0.3.0).
+	*/
+	function resolveAgent(state, sessionId) {
+		if (typeof sessionId !== "string" || sessionId === "") return void 0;
+		const service = state.agents;
+		const get = service?.get;
+		if (typeof get === "function") try {
+			const agent = get.call(service, sessionId);
+			if (agent !== void 0) return agent;
+		} catch {}
+		const list = service?.list;
+		if (typeof list !== "function") return void 0;
+		try {
+			const raw = list.call(service);
+			if (!Array.isArray(raw)) return void 0;
+			return raw.find((entry) => projectAgent(entry)?.id === sessionId);
+		} catch {
+			return;
+		}
+	}
+	/**
+	* The 0.3.0 write: hand every live agent to the registry through the ONE
+	* predicate that decides its visibility.
 	*/
 	function applyAgents(state, visibleFor) {
-		if (deps.applyToAgents === void 0) return;
 		const agents = rawAgents(state);
 		if (agents.length === 0) return;
 		deps.applyToAgents(agents, visibleFor);
 	}
 	/**
-	* There is no layer to install, no agent lifecycle to follow and no recheck
-	* timer: the host evaluates the condition at every step, so a config save or a
-	* fresh agent is answered by the very next step. The async judgement
-	* generation still runs (a `cwd` that only realpath can match), but only to
-	* improve the answer — the gate itself reads `judgement ?? resolveNow(agent)`
-	* synchronously and fails closed.
+	* The registry's per-agent set is rewritten at mount, on agent events and on
+	* every recompute. The async judgement generation runs to resolve a `cwd` that
+	* only realpath can match; the synchronous predicate reads
+	* `judgement ?? resolveNow(agent)` and fails closed until that round lands.
 	*/
 	function setupWhen(agentCtx, mountId) {
 		if (!staticCapable || mountId !== mountGeneration) return () => {};
@@ -14867,7 +14801,7 @@ function createToolScopeHost(deps) {
 		};
 		let release;
 		try {
-			release = deps.registerTools(visibleFor);
+			release = deps.registerTools();
 		} catch (error) {
 			state.tornDown = true;
 			scope.setHost({
@@ -14880,20 +14814,24 @@ function createToolScopeHost(deps) {
 		}
 		state.releaseRegistrations = release;
 		state.visibleFor = visibleFor;
-		if (deps.applyToAgents !== void 0) {
-			applyAgents(state, visibleFor);
-			const offs = [];
-			const applyOne = (payload) => {
-				if (payload !== void 0) deps.applyToAgents?.([payload], visibleFor);
-			};
-			offs.push(agentCtx.on?.("agent/created", applyOne) ?? (() => {}));
-			offs.push(agentCtx.on?.("agent-preset/selected", applyOne) ?? (() => {}));
-			state.releaseEvents = () => {
-				for (const off of offs.splice(0)) try {
-					off();
-				} catch {}
-			};
-		}
+		applyAgents(state, visibleFor);
+		const offs = [];
+		const applyOne = (payload) => {
+			if (payload !== void 0) deps.applyToAgents([payload], visibleFor);
+		};
+		offs.push(agentCtx.on?.("agent/created", (payload) => {
+			if (typeof payload !== "object" || payload === null || !("agent" in payload)) return;
+			applyOne(payload.agent);
+		}) ?? (() => {}));
+		offs.push(agentCtx.on?.("agent-preset/selected", (sessionId) => {
+			const agent = resolveAgent(state, sessionId);
+			if (agent !== void 0) applyOne(agent);
+		}) ?? (() => {}));
+		state.releaseEvents = () => {
+			for (const off of offs.splice(0)) try {
+				off();
+			} catch {}
+		};
 		current = state;
 		rebuildJudgements(state);
 		return state.teardown;
@@ -14902,7 +14840,11 @@ function createToolScopeHost(deps) {
 	function rebuildJudgements(state) {
 		const registry = state.registry;
 		if (registry === void 0) return;
-		scope.rebuild(registry, liveAgents(state)).catch((error) => {
+		scope.rebuild(registry, liveAgents(state)).then((summary) => {
+			if (summary.discarded) return;
+			if (state.tornDown || current !== state) return;
+			if (state.visibleFor !== void 0) applyAgents(state, state.visibleFor);
+		}).catch((error) => {
 			log("[cherry-remote] 作用域判定重建失败（保留上一代判定）", error);
 		});
 	}
@@ -17179,7 +17121,6 @@ function apply(ctx, config = {}) {
 	state.engine = engine;
 	const registry = new CherryToolRegistry();
 	const include = ctx.tools?.include;
-	const canInclude = include !== void 0;
 	if (include !== void 0) {
 		const releaseInclude = include.call(ctx.tools, registry);
 		ctx.effect?.(() => releaseInclude);
@@ -17190,22 +17131,20 @@ function apply(ctx, config = {}) {
 	const host = createToolScopeHost({
 		scope,
 		names: governedNames,
-		registerTools: (visibleFor) => {
-			if (canInclude) return registerCherryToolsWithEngine(ctx, deps, {}, engine, visibleFor, registry).dispose;
-			return registerAtomically(ctx, (toolsCtx) => registerCherryToolsWithEngine(toolsCtx, deps, {}, engine, visibleFor).dispose);
+		registerTools: () => {
+			return registerCherryToolsWithEngine(ctx, deps, {}, engine, registry).dispose;
 		},
-		applyToAgents: canInclude ? (agents, visibleFor) => {
+		applyToAgents: (agents, visibleFor) => {
 			for (const agent of agents) {
 				if (typeof agent !== "object" || agent === null) continue;
 				registry.set(agent, visibleFor(agent) ? governedNames : []);
 			}
-		} : void 0
+		}
 	});
 	state.disposers.push(host.mount(ctx));
 	const subagents = createSubagentHost({
 		resolution: subagentResolution,
-		registry: canInclude ? registry : void 0,
-		allowedFor: (agentId) => scope.visibleFor(agentId),
+		registry,
 		run: (input) => {
 			if (subagentResolution.kind !== "ready") throw new Error("cherry subagent: the subsystem is not configured");
 			const resolved = subagentResolution.config;

@@ -1,7 +1,7 @@
 /**
  * The Cherry Studio subagent provider — the seam transcription.
  *
- * DSH 0.2.2 exposes `ctx.subagents`, a named-provider registry: a plugin hands it
+ * DSH exposes `ctx.subagents`, a named-provider registry: a plugin hands it
  * a small object and the runtime owns capacity, parent lifetime, cancellation,
  * terminal recording and completion delivery. The official Claude Code, Codex and
  * OAR providers each declare the same four fields and do their work in `start()`
@@ -13,11 +13,11 @@
  * consumed structurally everywhere (`src/tools.ts:46`, "Structural types,
  * deliberately narrow"), and the subagent seam is no different: the provider
  * object, the run handle and the result shape are plain data, and the two helpers
- * that carry the seam's contracts are 40 lines of pure function
- * (`@deepseek-ai/dsh-subagent/lib/index.js:2863-2910`).
+ * that carry the seam's contracts are pure functions (`settleRunResult` and
+ * `externalRunHandle` in `@deepseek-ai/dsh-subagent`).
  *
  * That is a deliberate trade with a named risk: **the transcription drifts if the
- * host changes its mind.** Pinned against `@deepseek-ai/dsh-subagent@0.2.2-rc.1`;
+ * host changes its mind.** Pinned against the 0.3.0+ / 0.4.0-rc.1 shape;
  * `tests/unit/subagentSeam.test.ts` asserts every claim made here. What those
  * tests CANNOT see is a future host that narrows or redefines these semantics —
  * re-read the installed package before trusting this file against a new host
@@ -79,7 +79,6 @@ export interface SubagentContentBlock {
  */
 export interface SubagentResult {
   readonly output: readonly SubagentContentBlock[]
-  readonly structured?: unknown
   readonly diagnostic?: string
   readonly stopReason: SubagentStopReason
 }
@@ -88,7 +87,6 @@ export interface SubagentResult {
 export interface SubagentCapabilities {
   readonly agentOptions: boolean
   readonly agentPreset: boolean
-  readonly outputSchema: boolean
   readonly depthLimit: boolean
 }
 
@@ -128,8 +126,6 @@ export interface SubagentStartRequest {
   readonly agentPreset?: unknown
   /** Refused by capability: this provider declares `agentOptions: false`. */
   readonly agentOptions?: unknown
-  /** Refused by capability: this provider declares `outputSchema: false`. */
-  readonly outputSchema?: unknown
   /** Refused by capability: this provider declares `depthLimit: false`. */
   readonly maxDepth?: unknown
 }
@@ -178,14 +174,13 @@ export const SUBAGENT_DIAGNOSTIC_MAX_BYTES = 4_096
  * The capability advertisement of an out-of-process backend: none.
  *
  * A child in another process cannot honour parent-enforced start features
- * (`agentOptions` / `agentPreset` / `outputSchema` / `maxDepth`), so the runtime
+ * (`agentOptions` / `agentPreset` / `maxDepth`), so the runtime
  * rejects a request needing any of them BEFORE `start` runs. Advertising one we
  * cannot honour would accept the request and silently ignore it.
  */
 export const NO_START_CAPABILITIES: SubagentCapabilities = Object.freeze({
   agentOptions: false,
   agentPreset: false,
-  outputSchema: false,
   depthLimit: false,
 })
 

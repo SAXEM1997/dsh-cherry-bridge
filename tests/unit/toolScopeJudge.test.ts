@@ -946,3 +946,27 @@ describe('⑬ the two entries share their rules (#356)', () => {
     expect(state.pathUnmatched()).toEqual(before)
   })
 })
+
+describe('⑭ the 0.4 workspace shape (no Workspace.path) keeps workspaces and the path map', () => {
+  it('derives the path from environments.mainDirectory and resolves the cwd through the entity', async () => {
+    const { state } = makeState({ mode: 'selected', workspaceIds: ['W'] })
+    const registry: WorkspaceRegistryLike = {
+      list: () => [{ id: 'W', title: 'Work', defaultEnvironmentId: 'e1', sessionIds: [] }],
+      environments: { mainDirectory: (id) => (id === 'e1' ? '/w/main' : '/elsewhere') },
+      async resolveByPath(path: string): Promise<unknown | undefined> {
+        return path === '/w/main'
+          ? { id: 'W', title: 'Work', defaultEnvironmentId: 'e1', sessionIds: [] }
+          : undefined
+      },
+    }
+
+    const summary = await state.rebuild(registry, [{ id: 's1', cwd: '/w/main' }])
+
+    expect(state.workspaces()).toEqual([
+      { id: 'W', title: 'Work', path: '/w/main', sessionIds: [] },
+    ])
+    expect(state.judgement('s1')?.status).toBe('resolved')
+    expect(summary.resolved).toBe(1)
+    expect(summary.pathUnmatched).toBe(0)
+  })
+})

@@ -770,28 +770,27 @@ pins the selector clause in every tool schema — 15 of the 16 tools take a
 - The 16 tools are decided **per workspace**; the default is `selected` + an
   empty list, so **nobody** has them (fail-closed: a corrupt/invalid/unreadable
   document lands on the stricter side).
-- **Two host seams, one judgement.** 0.2.x reads a step-time `when`
-  (`tools.resolve` is the contract, #345): ONE registration pass — sixteen
-  `register()` calls sharing `ToolScopeState.visibleForAgent`. 0.3.0 removed
-  that option: the family is registered
-  into ONE `CherryToolRegistry` (the structural `AgentToolRegistry`) included in
-  `ctx.tools`, and `set(agent, names)` runs at mount for `agents.list()`, on
-  `agent/created` / `agent-preset/selected`, and on every save (`recompute`).
-  Both call the same `judgement(agent.id) ?? resolveNow(agent)`, fail-closed; a
-  host with neither `resolve` nor `include` is `unsupported` and gets NO
-  registrations. `resolve` ships in dsh-tools 0.2.2-alpha.2, `include` in
-  0.3.0-rc.1. `includePrerelease` also admits **0.2.3-alpha.**\* /
-  **0.3.0-rc.**\*; neither alpha line is verified, so they pass the gate but
-  are unsupported.
-- A throwing condition would fail step PREPARATION
-  (`TOOL_ACTIVATION_FAILED`), so it answers false.
+- **One host seam, one judgement.** The family is registered into ONE
+  `CherryToolRegistry` (the structural `AgentToolRegistry`) included in
+  `ctx.tools`; `set(agent, names)` runs at mount for `agents.list()`, on
+  `agent/created` (`{agent, source}`) / `agent-preset/selected`
+  (`(sessionId, agentPreset)`), and on every save (`recompute`). The predicate
+  is `judgement(agent.id) ?? resolveNow(agent)`, fail-closed; a host without
+  `tools.include` is `unsupported` and gets NO registrations. `include` ships
+  in 0.3.0-rc.1. `includePrerelease` also admits **0.3.0-rc.**\* and
+  **0.4.0-rc.1**; the second arm starts at 0.4.0-rc.1 (0.4.0 alphas excluded).
+- **The 0.4 workspace has no `path`.** `toScopeWorkspace` reads `path` when
+  present, else `registry.environments.mainDirectory(defaultEnvironmentId)`;
+  a workspace with neither is dropped. The host's `resolveByPath` entity goes
+  through the same normalization.
+- A throwing predicate answers false (a rejection would fail step preparation
+  and take the whole turn down).
 - ONE generation token per judgement round, bumped by its start, `save()` and
   `invalidateDerived()`: a losing round commits nothing (list, map, judgements
   alike). `mount()` has an identity too — a second mount releases the first, a
   stale disposer or late injection is inert, and release reports `pending`.
-- `cherry_subagent` is registered by the SUBAGENT subsystem, not this family;
-  it carries its own `when` on 0.2.x and joins the same registry on 0.3.0, so it
-  follows the document too.
+- `cherry_subagent` is registered by the SUBAGENT subsystem into the same
+  registry, so it follows the same per-agent set.
 - Scope governs **tools only**; the settings page and `/cherry-remote/api` are
   never scope-gated.
 - Capability missing is never papered over: `pending` is a neutral wait,

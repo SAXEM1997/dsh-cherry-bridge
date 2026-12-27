@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { QUARANTINE_RECOVERY, DeviceStore } from '../../src/deviceStore.js'
 import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * R3-F2 acceptance suite: the QUARANTINED archive on the TOOL face.
@@ -27,20 +28,15 @@ import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '
 
 interface FakeCtx extends CherryToolsContext {
   readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
 }
 
 function makeCtx(): FakeCtx {
-  const definitions: CherryToolDefinition[] = []
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -88,7 +84,7 @@ function quarantinedRig(): {
       throw new Error('a quarantined archive has nothing pooled to evict')
     },
   }
-  registerCherryTools(ctx, deps, {})
+  registerCherryTools(ctx, deps, {}, ctx.registry)
 
   return {
     ctx,

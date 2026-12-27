@@ -26,6 +26,7 @@
  */
 import { DeviceStore } from '../../src/deviceStore.js'
 import { registerCherryTools } from '../../src/tools.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 import type { CherryToolDefinition, CherryToolsContext } from '../../src/tools.js'
 
 /**
@@ -36,15 +37,8 @@ import type { CherryToolDefinition, CherryToolsContext } from '../../src/tools.j
  * faces, it does not open the device document.
  */
 export function registerAll(): CherryToolDefinition[] {
-  const definitions: CherryToolDefinition[] = []
-  const ctx: CherryToolsContext = {
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {}
-      },
-    },
-  }
+  const registry = new CherryToolRegistry()
+  const ctx: CherryToolsContext = {}
   registerCherryTools(ctx, {
     store: new DeviceStore('/nonexistent/devices.json'),
     connect: () => {
@@ -59,8 +53,8 @@ export function registerAll(): CherryToolDefinition[] {
     evict: () => {
       throw new Error('the registry fixture never evicts')
     },
-  })
-  return definitions
+  }, {}, registry)
+  return [...registry.getAll()]
 }
 
 /**

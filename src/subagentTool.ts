@@ -69,10 +69,9 @@ export interface CherryActivationRequest {
 }
 
 /** The activation call this tool makes, structurally (`ctx.subagents.startActivation`). */
-export interface CherryActivationSpec {
+export interface CherryActivationSpec extends CherryActivationRequest {
   readonly provider: string
   readonly label: string
-  readonly request: CherryActivationRequest
   readonly signal: AbortSignal
   readonly delivery: 'parent' | 'caller'
 }
@@ -234,11 +233,9 @@ export function createCherrySubagentTool(parts: {
       const activation = await parts.startActivation({
         provider: parts.providerName,
         label,
-        request: {
-          ...(cwd === undefined ? {} : { cwd }),
-          prompt: [{ type: 'text', text }],
-          parent,
-        },
+        ...(cwd === undefined ? {} : { cwd }),
+        prompt: [{ type: 'text', text }],
+        parent,
         // The parent's own cancellation: a disposed parent must stop the child,
         // and the seam forwards this into the provider's local controller.
         signal: exec.signal,
