@@ -29,9 +29,8 @@ import type {
  * change these semantics and nothing in this repo would notice.
  *
  * So every claim the transcription makes about the host is pinned by a test in
- * this file, against `@deepseek-ai/dsh-subagent@0.2.2-rc.1`'s published
- * behaviour (`lib/index.js:2803-2910` for the two helpers, `lib/types/types.d.ts`
- * for the provider contract).
+ * this file, against the 0.3.0+ / 0.4.0-rc.1 provider contract
+ * (`lib/types/types.d.ts`; the structured-output fields were removed in 0.4.0-rc.1).
  *
  * WHAT THIS DOES NOT PIN: nothing here re-reads the host at test time. A future
  * host that changes `settleRunResult`'s precedence, or adds a fifth capability,
@@ -91,7 +90,7 @@ function abortWiring(): {
 // ---------------------------------------------------------------------------
 
 describe('#229 the provider advertises NO start capabilities', () => {
-  it('publishes exactly the four keys, all false, frozen', () => {
+  it('publishes exactly the three keys, all false, frozen', () => {
     // The host rejects a start request needing any capability a provider lacks
     // (`assertCapabilities`). A provider that ADVERTISED one it cannot honour
     // would accept the request and then ignore it — the seam's docblock calls
@@ -100,9 +99,8 @@ describe('#229 the provider advertises NO start capabilities', () => {
       'agentOptions',
       'agentPreset',
       'depthLimit',
-      'outputSchema',
     ])
-    expect(Object.values(NO_START_CAPABILITIES)).toEqual([false, false, false, false])
+    expect(Object.values(NO_START_CAPABILITIES)).toEqual([false, false, false])
     expect(Object.isFrozen(NO_START_CAPABILITIES)).toBe(true)
   })
 

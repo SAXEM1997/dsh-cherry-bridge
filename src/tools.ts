@@ -168,7 +168,7 @@ interface UploadedSendAttachment extends PreparedSendAttachment {
  * The execution context the host hands a tool body.
  *
  * A transcription of the two fields this plugin reads out of the host's
- * `ToolRunContext` (`@deepseek-ai/dsh-tools@0.2.2-rc.1`, `contracts.d.ts:231` →
+ * `ToolRunContext` (`@deepseek-ai/dsh-tools@0.4.0-rc.1`, `contracts.d.ts:234` →
  * `ToolExecutionInput`): `agent` is OPTIONAL there because a call can arrive
  * without a delegating agent (a nested/PTC dispatch, a headless run), and
  * `signal` is the caller's required cancellation.
@@ -209,18 +209,11 @@ export interface CherryToolDefinition {
   execute(args: Record<string, unknown>, exec?: CherryToolExec): Promise<unknown>
 }
 
-/** The host's step-time activation option, as this plugin consumes it. */
-export interface ToolStepCondition {
-  when?(context: { readonly agent: unknown; readonly signal?: AbortSignal }): boolean | Promise<boolean>
-}
-
 /** The host's tool registry, as this plugin consumes it. */
 export interface ToolsServiceLike {
-  register(definition: CherryToolDefinition, options?: ToolStepCondition): () => void
   /**
    * The 0.3.0 seam: include one registry whose `get`/`getAll` the host reads at
-   * every step. Absent on 0.2.x hosts, where `register(..., { when })` is the
-   * only per-agent visibility the host understands.
+   * every step. The only seam the plugin carries (0.2.x support was dropped).
    */
   include?(registry: ToolRegistryView): () => void
 }
@@ -2598,11 +2591,11 @@ export const CHERRY_TOOL_NAMES: readonly string[] = [
  * switch is on — so folding it into the first list would make that bidirectional
  * assertion describe a registration that never happens.
  *
- * Scope governs **by name**, not by ownership: every family tool carries the
- * step-time condition, and a tool registered elsewhere in the assembly carries
- * its own over the same judgement — so it is still governed here. That is why
- * the delegation tool defaults to `cherry_subagent`: an operator who excludes a
- * workspace from the bridge is not offered a way around it by the experiment.
+ * Scope governs **by name**, not by ownership: the family tools and the
+ * delegation tool are all in the same included registry, and the scope host's
+ * per-agent `set` uses this list for both. That is why the delegation tool
+ * defaults to `cherry_subagent`: an operator who excludes a workspace from the
+ * bridge is not offered a way around it by the experiment.
  *
  * A FUNCTION rather than a constant because `subagent.toolName` is configurable
  * (SUB-04): the assembly builds this list from the name the config resolved, so
@@ -2623,12 +2616,11 @@ export function cherryScopeToolNames(
  * {@link CHERRY_TOOL_NAMES}, which the contract suite asserts against this
  * function's own registrations.
  *
- * Two seams, one function:
- *  - on a 0.3.0 host the caller supplies a {@link CherryToolRegistry} that it
- *    has already included in `ctx.tools`; the definitions go there and
- *    `ctx.tools.register` is never called (its `{ when }` option is gone);
- *  - on a 0.2.x host no registry is supplied and the old `{ when }`
- *    registration path is used unchanged.
+ * One seam: the caller supplies a {@link CherryToolRegistry} that it has
+ * already included in `ctx.tools`; the definitions go there and
+ * `ctx.tools.register` is never called (its `{ when }` option is gone).
+ * Registration is all-or-nothing: a refusal rolls back the definitions already
+ * added, so a failed mount leaves no half-registered family behind.
  *
  * The registration framework is deliberately thin because Tasks 9/10 extend it:
  * {@link defineCherryTool} is the ONE place a tool declaration is assembled, so
@@ -2638,10 +2630,9 @@ export function registerCherryTools(
   ctx: CherryToolsContext,
   deps: CherryToolsDeps,
   options: CherryToolEngineOptions = {},
-  visibleFor?: (agent: unknown) => boolean,
-  registry?: CherryToolRegistry,
+  registry: CherryToolRegistry,
 ): () => void {
-  return registerCherryToolsWithEngine(ctx, deps, options, undefined, visibleFor, registry).dispose
+  return registerCherryToolsWithEngine(ctx, deps, options, undefined, registry).dispose
 }
 
 /**
@@ -2672,55 +2663,31 @@ export function registerCherryToolsWithEngine(
    * built in `apply` rather than inside the tool host's injection callback.
    */
   shared: CherryToolEngine | undefined = undefined,
-  /** The scope host's step-time predicate; absent ⇒ unconditional registrations. */
-  visibleFor?: (agent: unknown) => boolean,
   /**
-   * The 0.3.0 seam: a registry the assembly has already included in
-   * `ctx.tools`. Supplied ⇒ the definitions go there and `ctx.tools.register`
-   * is never called (0.3.0 removed its `{ when }` option).
+   * The 0.3.0 registry the assembly has already included in `ctx.tools`. The
+   * definitions go there; `ctx.tools.register` is not used (0.3.0 removed its
+   * `{ when }` option, and 0.2.x support is no longer carried).
    */
-  registry?: CherryToolRegistry,
+  registry: CherryToolRegistry,
 ): { dispose: () => void; engine: CherryToolEngine | undefined } {
-  const tools = ctx.tools
-  if (tools === undefined && registry === undefined) {
-    // Headless deployments have no tool registry. Degrade to a warning rather
-    // than throwing: the assembly's HTTP/UI half must still come up.
-    console.warn('[cherry-remote] ctx.tools is unavailable; the cherry_* tools were not registered')
-    return { dispose: () => {}, engine: shared }
-  }
-
   const engine = shared ?? new CherryToolEngine(deps, options)
   const definitions = engine.definitions()
-  if (registry !== undefined) {
-    const disposers = definitions.map((definition) => registry.register(definition))
-    return {
-      engine,
-      dispose: () => {
-        for (const dispose of disposers) dispose()
-      },
+  const disposers: Array<() => void> = []
+  try {
+    for (const definition of definitions) disposers.push(registry.register(definition))
+  } catch (error) {
+    // Registration is all-or-nothing: a host that refuses the Nth definition
+    // must not leave the first N-1 visible. The original failure is the one
+    // worth reporting; a throw from a partial release must not replace it.
+    for (const dispose of disposers.reverse()) {
+      try {
+        dispose()
+      } catch {
+        // Keep unwinding the rest, then rethrow the registration failure.
+      }
     }
+    throw error
   }
-  // The first guard returned when both seams were absent; the registry branch
-  // returned above, so the old path has `tools`.
-  const toolService = tools as ToolsServiceLike
-  // ONE condition object for the whole family: the host calls it once per model
-  // step (per tool), and a rejection there would fail step preparation rather
-  // than hide one tool — so it never throws (#343).
-  const registration =
-    visibleFor === undefined
-      ? undefined
-      : {
-          when: (context: { readonly agent: unknown }): boolean => {
-            try {
-              return visibleFor(context.agent)
-            } catch {
-              return false
-            }
-          },
-        }
-  const disposers = definitions.map((definition) =>
-    registration === undefined ? toolService.register(definition) : toolService.register(definition, registration),
-  )
   return {
     engine,
     dispose: () => {

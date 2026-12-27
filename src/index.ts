@@ -28,7 +28,7 @@ import { createSubagentConfigDocument } from './subagentConfigStore.js'
 import type { SubagentConfigDocument } from './subagentConfigStore.js'
 import { createSubagentHost } from './subagentHost.js'
 import type { SubagentHost } from './subagentHost.js'
-import { createToolScopeHost, registerAtomically } from './toolScopeHost.js'
+import { createToolScopeHost } from './toolScopeHost.js'
 import { CherryToolRegistry } from './toolRegistry.js'
 import { registerHttpApi } from './httpApi.js'
 import type {
@@ -1162,10 +1162,9 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
   // a declared-but-unmounted host registers nothing while every host-level test
   // still passes, which is the silent failure this ordering exists to prevent.
   // `registerTools` is a closure, so `registerCherryTools` only runs when the
-  // injection arrives and the capability tri-state is `ready`. It goes through
-  // `registerAtomically` because the aggregate contract only hands its disposer
-  // back on SUCCESS: without the ledger, a registration that throws half-way
-  // would leave the definitions it already registered with no owner at all.
+  // injection arrives and the capability tri-state is `ready`. The registration
+  // itself rolls back on a mid-family refusal, so a failed mount leaves no
+  // definitions without an owner.
   // THE ENGINE IS BUILT HERE, not inside the tool host's injection callback.
   // Two subsystems need it: the sixteen tools (through the host below) and the
   // subagent provider (through `runSubagentDelegation`). Building it in the
@@ -1179,12 +1178,10 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
   // apply's engine.
   state.engine = engine
   // THE 0.3.0 SEAM. `include` is the host's declaration that it reads a
-  // registry per Agent; when it is absent the 0.2.x `when` path below is the
-  // only one the host understands. The inclusion is released by the root
-  // effect before the tools' own registration.
+  // registry per Agent. The inclusion is released by the root effect before
+  // the tools' own registration.
   const registry = new CherryToolRegistry()
   const include = ctx.tools?.include
-  const canInclude = include !== undefined
   if (include !== undefined) {
     const releaseInclude = include.call(ctx.tools, registry)
     ctx.effect?.(() => releaseInclude)
@@ -1205,28 +1202,20 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
   const host = createToolScopeHost({
     scope,
     names: governedNames,
-    registerTools: (visibleFor) => {
-      if (canInclude) {
-        // The definitions live in the registry the host now reads; no
-        // `ctx.tools.register` call, whose `{ when }` option 0.3.0 removed.
-        return registerCherryToolsWithEngine(ctx, deps, {}, engine, visibleFor, registry).dispose
-      }
-      return registerAtomically(ctx, (toolsCtx) =>
-        registerCherryToolsWithEngine(toolsCtx, deps, {}, engine, visibleFor).dispose,
-      )
+    registerTools: () => {
+      // The definitions live in the registry the host now reads; no
+      // `ctx.tools.register` call, whose `{ when }` option 0.3.0 removed.
+      return registerCherryToolsWithEngine(ctx, deps, {}, engine, registry).dispose
     },
-    // The 0.3.0 write: one `set(agent, names)` per live Agent. The old path has
-    // no equivalent because the host reads the `when` predicate itself.
-    applyToAgents: canInclude
-      ? (agents, visibleFor) => {
-          for (const agent of agents) {
-            // A primitive cannot key the registry's WeakMap; the host's agents
-            // are objects, so a malformed entry is skipped, never crashed on.
-            if (typeof agent !== 'object' || agent === null) continue
-            registry.set(agent, visibleFor(agent) ? governedNames : [])
-          }
-        }
-      : undefined,
+    // The 0.3.0 write: one `set(agent, names)` per live Agent.
+    applyToAgents: (agents, visibleFor) => {
+      for (const agent of agents) {
+        // A primitive cannot key the registry's WeakMap; the host's agents
+        // are objects, so a malformed entry is skipped, never crashed on.
+        if (typeof agent !== 'object' || agent === null) continue
+        registry.set(agent, visibleFor(agent) ? governedNames : [])
+      }
+    },
   })
   // Mounted AFTER the root effect above and released ONLY through this disposer
   // (the root effect drains `state.disposers`): there is deliberately no second
@@ -1240,17 +1229,12 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
   const subagents = createSubagentHost({
     resolution: subagentResolution,
     // The 0.3.0 registry: the delegation tool is registered there too, so ONE
-    // included registry carries both the sixteen and the experiment.
-    registry: canInclude ? registry : undefined,
-    // THE STEP-TIME SCOPE GATE (spec §5.7 SUB-04). `cherry_subagent` is
-    // registered by THIS subsystem, not by the shared scope registration, so it
-    // needs its own condition or it would be visible in every workspace,
-    // excluded ones included. The host consults `when` per step and drops the
-    // tool from the declarations and the dispatch alike.
-    //
-    // A closure, not a snapshot: `visibleFor` reads the current document and the
-    // current judgement generation, so a config save changes the very next step.
-    allowedFor: (agentId) => scope.visibleFor(agentId),
+    // included registry carries both the sixteen and the experiment. Its
+    // per-agent visibility is written by the scope host's `set`, which already
+    // names this tool in `cherryScopeToolNames`. Without `tools.include` the
+    // registry is never exposed, so the subagent host must report the missing
+    // capability instead of claiming a registration the model cannot see.
+    registry: include === undefined ? undefined : registry,
     // The delegation runs on THIS apply's engine, so the provider and the tools
     // share one pool, one subscription set and one set of caches.
     run: (input) => {

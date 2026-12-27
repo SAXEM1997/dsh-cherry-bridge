@@ -837,8 +837,8 @@ describe('⑪ one bad item does not affect the others or any judgement (R9)', ()
 })
 
 /**
- * ⑫ — `visibleFor`, the STEP-TIME visibility predicate the experimental
- * delegation tool is registered with (`ctx.tools.register(definition, { when })`).
+ * ⑫ — `visibleFor`, the id-only late-bound predicate (the production host
+ * uses `visibleForAgent` with the Agent in hand).
  *
  * It is a COMPOSITION, never a second judgement: `isVisible(doc, judgement.workspaceId)`
  * with the workspace id OPTIONAL, so an agent the cache has not seen falls
@@ -848,11 +848,11 @@ describe('⑪ one bad item does not affect the others or any judgement (R9)', ()
  * `judgement()?.visible ?? false` hides the tool from every agent under `global`,
  * `?? true` leaks it under `selected`.
  *
- * Why it exists at all: the delegation tool is registered by the SUBAGENT
- * subsystem, so without this predicate it would stay visible in every workspace
- * — including the ones the operator excluded.
+ * Why it exists at all: callers holding no Agent object still need the same
+ * per-agent judgement; it composes `isVisible` over the current document and
+ * the agent's cached workspace id.
  */
-describe('⑫ the step-time visibility predicate is late-bound and per agent', () => {
+describe('⑫ the per-agent visibility predicate is late-bound and per agent', () => {
   it('⑫a `global` keeps an agent with NO judgement visible — the fallback is not fail-closed there', () => {
     const { state } = makeState({ mode: 'global', workspaceIds: [] })
     // No rebuild at all: the cache is empty, which is every agent's state on a
@@ -889,7 +889,7 @@ describe('⑫ the step-time visibility predicate is late-bound and per agent', (
   it('⑫d it is LATE-BOUND: a predicate taken before the first rebuild still sees it', async () => {
     const { state } = makeState({ mode: 'selected', workspaceIds: ['IN'] })
     // The production shape: `apply` builds this closure once, long before any
-    // agent exists, and the host calls it at STEP time. Capturing the verdict at
+    // agent exists, and the host calls `visibleForAgent` when it rewrites an Agent's set. Capturing the verdict at
     // construction would pin `false` for the life of the process.
     const predicate = (agentId: string): boolean => state.visibleFor(agentId)
     expect(predicate('a1')).toBe(false)
@@ -944,5 +944,29 @@ describe('⑬ the two entries share their rules (#356)', () => {
     }
 
     expect(state.pathUnmatched()).toEqual(before)
+  })
+})
+
+describe('⑭ the 0.4 workspace shape (no Workspace.path) keeps workspaces and the path map', () => {
+  it('derives the path from environments.mainDirectory and resolves the cwd through the entity', async () => {
+    const { state } = makeState({ mode: 'selected', workspaceIds: ['W'] })
+    const registry: WorkspaceRegistryLike = {
+      list: () => [{ id: 'W', title: 'Work', defaultEnvironmentId: 'e1', sessionIds: [] }],
+      environments: { mainDirectory: (id) => (id === 'e1' ? '/w/main' : '/elsewhere') },
+      async resolveByPath(path: string): Promise<unknown | undefined> {
+        return path === '/w/main'
+          ? { id: 'W', title: 'Work', defaultEnvironmentId: 'e1', sessionIds: [] }
+          : undefined
+      },
+    }
+
+    const summary = await state.rebuild(registry, [{ id: 's1', cwd: '/w/main' }])
+
+    expect(state.workspaces()).toEqual([
+      { id: 'W', title: 'Work', path: '/w/main', sessionIds: [] },
+    ])
+    expect(state.judgement('s1')?.status).toBe('resolved')
+    expect(summary.resolved).toBe(1)
+    expect(summary.pathUnmatched).toBe(0)
   })
 })

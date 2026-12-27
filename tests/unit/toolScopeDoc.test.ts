@@ -46,6 +46,7 @@ import {
   type SaveResult,
   type ScopeDoc,
   type ScopeMode,
+  type WorkspaceRegistryLike,
 } from '../../src/toolScope.js'
 
 const tempDirs: string[] = []
@@ -447,6 +448,17 @@ describe('toScopeWorkspace — boundary normalization of a registry item', () =>
       { id: '123', title: 'N', path: '/n', sessionIds: [] },
       { id: 'B', title: '', path: '/b', sessionIds: [] },
     ])
+  })
+
+  it('derives the path from the environment main directory when a 0.4 item has no path', () => {
+    const registry: WorkspaceRegistryLike = {
+      list: () => [],
+      environments: { mainDirectory: (id) => (id === 'e1' ? '/main' : '/other') },
+    }
+
+    expect(
+      toScopeWorkspace({ id: 'W', title: 'Work', defaultEnvironmentId: 'e1', sessionIds: ['s1'] }, registry),
+    ).toEqual({ id: 'W', title: 'Work', path: '/main', sessionIds: ['s1'] })
   })
 })
 

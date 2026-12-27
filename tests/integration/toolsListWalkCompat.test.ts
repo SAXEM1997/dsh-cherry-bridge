@@ -11,6 +11,7 @@ import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '
 import { LIST_PAGE_CLAMP } from '../../src/defaults.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakeMessageRecord, FakeSessionRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #11 regression suite: a list walk must accept the upstream desktop's
@@ -60,18 +61,15 @@ function summaryOf(session: FakeSessionRecord): Record<string, unknown> {
   }
 }
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -166,7 +164,7 @@ async function makeRig(options: FakeCherryOptions = {}): Promise<Rig> {
       throw new Error('the list-walk suite never evicts')
     },
   }
-  registerCherryTools(ctx, deps, {})
+  registerCherryTools(ctx, deps, {}, ctx.registry)
   await connect('dev-A').connect()
 
   const tool = (name: string): CherryToolDefinition => {

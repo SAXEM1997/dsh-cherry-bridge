@@ -27,6 +27,7 @@ import type {
 } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakePartRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Task 8 integration suite: the six read-only `cherry_*` tools driven through
@@ -56,20 +57,15 @@ const TEST_SLICE_BYTES = 1024
 
 interface FakeCtx extends CherryToolsContext {
   readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
 }
 
 function makeCtx(): FakeCtx {
-  const definitions: CherryToolDefinition[] = []
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -216,7 +212,7 @@ async function makeRig(options: FakeCherryOptions = {}, rigOptions: RigOptions =
     attachments: () => rigOptions.attachments,
     llm: () => rigOptions.llm,
   }
-  registerCherryTools(ctx, deps, rigOptions.engine ?? {})
+  registerCherryTools(ctx, deps, rigOptions.engine ?? {}, ctx.registry)
 
   if (rigOptions.skipConnect !== true) {
     await connect('dev-A').connect()

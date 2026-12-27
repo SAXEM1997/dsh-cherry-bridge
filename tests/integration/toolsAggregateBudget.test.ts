@@ -16,6 +16,7 @@ import type {
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakeMessageRecord } from '../loopback/fakeCherry.js'
 import { LOG_TEXT_MAX } from '../../src/text.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #3 acceptance suite: the terminal/timeout/idle aggregate is BOUNDED,
@@ -63,18 +64,15 @@ function fillerHistory(count: number, prefix = 'old'): FakeMessageRecord[] {
   return Array.from({ length: count }, (_unused, index) => assistantMessage(`${prefix}-${index}`, `${prefix} ${index}`))
 }
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -173,7 +171,7 @@ async function makeRig(options: FakeCherryOptions = {}, rigOptions: RigOptions =
       throw new Error('the aggregate-budget suite never evicts')
     },
   }
-  registerCherryTools(ctx, deps, rigOptions.engine ?? {})
+  registerCherryTools(ctx, deps, rigOptions.engine ?? {}, ctx.registry)
   await connect('dev-A').connect()
 
   const tool = (name: string): CherryToolDefinition => {

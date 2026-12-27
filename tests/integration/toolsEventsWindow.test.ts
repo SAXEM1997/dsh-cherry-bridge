@@ -8,6 +8,7 @@ import { DeviceConnection } from '../../src/connection.js'
 import { SessionSubscriptions } from '../../src/subscriptions.js'
 import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 import { LOG_TEXT_MAX } from '../../src/text.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
@@ -135,18 +136,9 @@ async function makeRig(options: FakeCherryOptions = {}): Promise<Rig> {
     return created
   }
 
-  const definitions: CherryToolDefinition[] = []
-  const ctx: CherryToolsContext = {
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
-    },
-  }
+  const registry = new CherryToolRegistry()
+  const ctx: CherryToolsContext = {}
+
   const deps: CherryToolsDeps = {
     store,
     connect: () => connection,
@@ -158,14 +150,14 @@ async function makeRig(options: FakeCherryOptions = {}): Promise<Rig> {
       throw new Error('the events-window suite never evicts')
     },
   }
-  registerCherryTools(ctx, deps, {})
+  registerCherryTools(ctx, deps, {}, registry)
   await connection.connect()
 
   const rig: Rig = {
     fake,
     subs: () => subs('dev-A'),
     call: (name, args = {}) => {
-      const found = definitions.find((definition) => definition.name === name)
+      const found = registry.getAll().find((definition) => definition.name === name)
       if (found === undefined) throw new Error(`tool ${name} is not registered`)
       return found.execute(args)
     },

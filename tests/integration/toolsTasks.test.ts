@@ -11,6 +11,7 @@ import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeAgentOptions, FakeTaskRecord, FakeTaskRunRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #381: `cherry_tasks`, the read-only scheduled-task face.
@@ -52,18 +53,15 @@ function runs(taskId: string, count: number): FakeTaskRunRecord[] {
   }))
 }
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -159,7 +157,7 @@ async function makeRig(agent: FakeAgentOptions = {}): Promise<Rig> {
       if (deviceId === 'dev-A') watchers.push(cb)
     },
   }
-  registerCherryTools(ctx, deps, {})
+  registerCherryTools(ctx, deps, {}, ctx.registry)
   await connect().connect()
 
   const tool = ctx.definitions.find((definition) => definition.name === 'cherry_tasks')

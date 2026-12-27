@@ -173,8 +173,6 @@ function toolProblemText(t: T, problem: SubagentToolProblem): string {
       return t('subagent.tool.no-tools-service')
     case 'no-start-activation':
       return t('subagent.tool.no-start-activation')
-    case 'no-step-condition':
-      return t('subagent.tool.no-step-condition')
     case 'host-refused':
       return t('subagent.tool.host-refused', { message: problem.message })
     default: {

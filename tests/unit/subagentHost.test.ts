@@ -77,65 +77,37 @@ function fakeService(options: { refuse?: Error; noActivation?: boolean } = {}): 
   return service
 }
 
-/** The step-time context `ctx.tools.register`'s `when` receives (host shape). */
-type ActivationContext = { agent: { id: string } }
-
-/** A stand-in `ctx.tools`: registration, its activation condition, and release. */
-function fakeTools(options: { refuse?: Error; noResolve?: boolean } = {}): {
+/** A stand-in host tool registry: the delegation tool lands here. */
+function fakeTools(options: { refuse?: Error } = {}): {
+  readonly registry: CherryToolRegistry
   readonly definitions: CherryToolDefinition[]
-  /**
-   * The SECOND argument each registration carried, positionally. `undefined` at
-   * an index means that call was made with one argument — the distinction a
-   * `{ when: undefined }` literal would erase.
-   */
-  readonly registrations: Array<{ when?: (context: ActivationContext) => boolean } | undefined>
-  /**
-   * The host's step-time resolver — the CAPABILITY PROBE. `when` support is
-   * detected through it, so a fake without it models a host that predates
-   * `ToolRegistrationOptions` (our `0.2.0-rc.2` snapshot). It is present by
-   * default because every case below except ⑥f describes a host that HAS the
-   * option; leaving it out by default would have quietly tested the refusal path
-   * in all of them.
-   */
-  resolve?: (context: ActivationContext) => Promise<unknown>
-  register(
-    definition: CherryToolDefinition,
-    registrationOptions?: { when?: (context: ActivationContext) => boolean },
-  ): () => void
 } {
-  const definitions: CherryToolDefinition[] = []
-  const registrations: Array<{ when?: (context: ActivationContext) => boolean } | undefined> = []
+  const registry = new CherryToolRegistry()
+  if (options.refuse !== undefined) {
+    registry.register = () => {
+      throw options.refuse
+    }
+  }
   return {
-    definitions,
-    registrations,
-    ...(options.noResolve === true ? {} : { resolve: async () => undefined }),
-    register(definition, registrationOptions) {
-      if (options.refuse !== undefined) throw options.refuse
-      definitions.push(definition)
-      registrations.push(registrationOptions)
-      return () => {
-        const index = definitions.indexOf(definition)
-        if (index >= 0) definitions.splice(index, 1)
-      }
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
+}
+
+/** `createSubagentHost` with a fresh registry unless the case supplies one. */
+function makeHost(
+  parts: Omit<Parameters<typeof createSubagentHost>[0], 'registry'> & { registry?: CherryToolRegistry },
+): ReturnType<typeof createSubagentHost> {
+  return createSubagentHost({ ...parts, registry: parts.registry ?? new CherryToolRegistry() })
 }
 
 /**
  * A host ctx that delivers the injection SYNCHRONOUSLY, the way cordis does for
  * a service that is already loaded.
- *
- * `tools` is optional so the two faces can be told apart: a host that has
- * `subagents` but no `tools` registry must still register the PROVIDER (the
- * host's own `subagent` tool can drive it) and must not pretend the tool exists.
  */
-function fakeContext(
-  service: SubagentsService | undefined,
-  // `null`, not `undefined`: a default parameter fires on `undefined`, so the
-  // "no registry" case would have silently received a fresh fake — the exact
-  // false green ⑤e's tightened assertion caught.
-  tools: ReturnType<typeof fakeTools> | null = fakeTools(),
-): SubagentHostContext & {
+function fakeContext(service: SubagentsService | undefined): SubagentHostContext & {
   readonly injectedKeys: string[][]
   readonly injected: boolean
   /** The injection callback's RETURN, i.e. the injected fibre's own disposer. */
@@ -149,7 +121,6 @@ function fakeContext(
     get injected(): boolean {
       return injectedKeys.length > 0
     },
-    ...(tools === null ? {} : { tools }),
     // The unGATED lookup, which is the ONLY way this file lets a ctx expose the
     // service: `SubagentHostContext` has no `subagents` property at all, because
     // reading one on a real cordis ctx throws (②d).
@@ -232,7 +203,7 @@ describe('the switch decides before anything else (SUB-01)', () => {
   it('①a an absent config registers nothing and injects nothing', () => {
     const service = fakeService()
     const ctx = fakeContext(service)
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(undefined), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(undefined), run: RUN })
     host.mount(ctx)
     expect(service.registered).toEqual([])
     expect(ctx.injected).toBe(false)
@@ -242,7 +213,7 @@ describe('the switch decides before anything else (SUB-01)', () => {
   it('①b `enabled: false` with a COMPLETE target is the same nothing', () => {
     const service = fakeService()
     const ctx = fakeContext(service)
-    const host = createSubagentHost({ resolution: resolveSubagentConfig({ ...READY_CONFIG, enabled: false }), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig({ ...READY_CONFIG, enabled: false }), run: RUN })
     host.mount(ctx)
     expect(service.registered).toEqual([])
     expect(ctx.injected).toBe(false)
@@ -252,7 +223,7 @@ describe('the switch decides before anything else (SUB-01)', () => {
 describe('a host without the service says so, and the rest of the plugin lives (SUB-02)', () => {
   it('②a no `ctx.subagents` is `unsupported`, with a reason and no throw', () => {
     const ctx = fakeContext(undefined)
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     expect(() => host.mount(ctx)).not.toThrow()
     expect(host.status()).toEqual({ state: 'unsupported', reason: { code: 'unsupported' } })
   })
@@ -263,7 +234,7 @@ describe('a host without the service says so, and the rest of the plugin lives (
     // plugin would otherwise keep a working feature disabled forever. ②a still
     // pins the immediate verdict; this pins that the gate stays open.
     const ctx = fakeContext(undefined)
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     host.mount(ctx)
     expect(ctx.injected).toBe(true)
     expect(ctx.injectedKeys).toEqual([['subagents']])
@@ -284,7 +255,7 @@ describe('a host without the service says so, and the rest of the plugin lives (
         return undefined
       },
     }
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     host.mount(ctx)
     expect(host.status()).toEqual({ state: 'unsupported', reason: { code: 'unsupported' } })
     expect(service.registered).toEqual([])
@@ -303,7 +274,7 @@ describe('a host without the service says so, and the rest of the plugin lives (
     // only a proxy whose get trap refuses undeclared keys can tell them apart.
     const service = fakeService()
     const probe = strictContext({ service })
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     expect(() => host.mount(probe.ctx)).not.toThrow()
     expect(service.registered).toHaveLength(1)
     expect(host.status()).toEqual({
@@ -314,7 +285,7 @@ describe('a host without the service says so, and the rest of the plugin lives (
 
   it('②e the same proxy with NO service is `unsupported`, not a throw', () => {
     const probe = strictContext({})
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     expect(() => host.mount(probe.ctx)).not.toThrow()
     expect(host.status()).toEqual({ state: 'unsupported', reason: { code: 'unsupported' } })
   })
@@ -328,7 +299,7 @@ describe('a host without the service says so, and the rest of the plugin lives (
     // disposer contract cannot see from the outside.
     const service = fakeService()
     const probe = strictContext({ service, noInject: true })
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     const dispose = host.mount(probe.ctx)
     expect(service.registered).toHaveLength(1)
     expect(host.status()).toEqual({
@@ -346,7 +317,7 @@ describe('a host without the service says so, and the rest of the plugin lives (
     const service = fakeService()
     const probe = strictContext({ service, refuseInject: true })
     const log = vi.fn()
-    const host = createSubagentHost({
+    const host = makeHost({
       resolution: resolveSubagentConfig(READY_CONFIG),
       run: RUN,
       log,
@@ -368,7 +339,7 @@ describe('a host without the service says so, and the rest of the plugin lives (
   it('②h a refused injection with NO service is `unsupported`, not `pending`', () => {
     const probe = strictContext({ refuseInject: true })
     const log = vi.fn()
-    const host = createSubagentHost({
+    const host = makeHost({
       resolution: resolveSubagentConfig(READY_CONFIG),
       run: RUN,
       log,
@@ -389,7 +360,7 @@ describe('a host without the service says so, and the rest of the plugin lives (
     // would report `failed` over a seam that is working.
     const service = fakeService()
     const probe = strictContext({ service, refuseAfterDelivering: true })
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     expect(() => host.mount(probe.ctx)).not.toThrow()
     expect(service.registered).toHaveLength(1)
     expect(host.status()).toEqual({
@@ -403,7 +374,7 @@ describe('a broken configuration is the operator’s to fix (SUB-03)', () => {
   it('③a `failed` names every missing field, and registers nothing', () => {
     const service = fakeService()
     const ctx = fakeContext(service)
-    const host = createSubagentHost({ resolution: resolveSubagentConfig({ enabled: true }), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig({ enabled: true }), run: RUN })
     host.mount(ctx)
     // The status carries the SAME structured problems the resolver produced, not
     // a rendered sentence: the page translates them, and a string here would be
@@ -423,7 +394,7 @@ describe('a broken configuration is the operator’s to fix (SUB-03)', () => {
   })
 
   it('③b an illegal `timeoutMs` fails the subsystem instead of being silently defaulted (SUB-43)', () => {
-    const host = createSubagentHost({
+    const host = makeHost({
       resolution: resolveSubagentConfig({ ...READY_CONFIG, timeoutMs: -1 }),
       run: RUN,
     })
@@ -443,7 +414,7 @@ describe('a broken configuration is the operator’s to fix (SUB-03)', () => {
 describe('a complete configuration registers exactly one provider (SUB-04/06)', () => {
   it('④a registers under the configured name and reports ready', () => {
     const service = fakeService()
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     host.mount(fakeContext(service))
     expect(service.listed).toEqual(['cherry'])
     expect(host.status()).toEqual({
@@ -454,7 +425,6 @@ describe('a complete configuration registers exactly one provider (SUB-04/06)', 
     expect(service.registered[0]?.capabilities).toEqual({
       agentOptions: false,
       agentPreset: false,
-      outputSchema: false,
       depthLimit: false,
     })
     expect(service.registered[0]?.inheritsParentContext).toBe(false)
@@ -462,7 +432,7 @@ describe('a complete configuration registers exactly one provider (SUB-04/06)', 
 
   it('④b a custom provider name is honoured', () => {
     const service = fakeService()
-    createSubagentHost({
+    makeHost({
       resolution: resolveSubagentConfig({ ...READY_CONFIG, providerName: 'my-cherry' }),
       run: RUN,
     }).mount(fakeContext(service))
@@ -471,7 +441,7 @@ describe('a complete configuration registers exactly one provider (SUB-04/06)', 
 
   it('④c unmounting releases the registration (SUB-06)', () => {
     const service = fakeService()
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     const dispose = host.mount(fakeContext(service))
     expect(service.registered).toHaveLength(1)
     dispose()
@@ -481,7 +451,7 @@ describe('a complete configuration registers exactly one provider (SUB-04/06)', 
 
   it('④d unmounting twice releases once — the registration is not double-freed', () => {
     const service = fakeService()
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     const dispose = host.mount(fakeContext(service))
     dispose()
     dispose()
@@ -492,7 +462,7 @@ describe('a complete configuration registers exactly one provider (SUB-04/06)', 
     // A duplicate provider name throws `DUPLICATE_PROVIDER`. The sixteen tools,
     // the settings page and the HTTP face have nothing to do with it.
     const service = fakeService({ refuse: new Error('DUPLICATE_PROVIDER: cherry') })
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const host = makeHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
     expect(() => host.mount(fakeContext(service))).not.toThrow()
     expect(host.status()).toEqual({
       state: 'failed',
@@ -508,9 +478,11 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
   it('⑤a registers `cherry_subagent` on the host’s tool registry', () => {
     const service = fakeService()
     const tools = fakeTools()
-    createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN }).mount(
-      fakeContext(service, tools),
-    )
+    makeHost({
+      resolution: resolveSubagentConfig(READY_CONFIG),
+      run: RUN,
+      registry: tools.registry,
+    }).mount(fakeContext(service))
     expect(tools.definitions.map((definition) => definition.name)).toEqual(['cherry_subagent'])
   })
 
@@ -522,10 +494,11 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
     // longer registered.
     const service = fakeService()
     const tools = fakeTools()
-    createSubagentHost({
+    makeHost({
       resolution: resolveSubagentConfig({ ...READY_CONFIG, providerName: 'my-cherry' }),
       run: RUN,
-    }).mount(fakeContext(service, tools))
+      registry: tools.registry,
+    }).mount(fakeContext(service))
     const tool = tools.definitions[0]!
     const answer = await tool.execute(
       { description: 'audit', prompt: 'list the gaps' },
@@ -539,10 +512,11 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
   it('⑤c unmounting releases the tool with the provider (SUB-06)', () => {
     const service = fakeService()
     const tools = fakeTools()
-    const dispose = createSubagentHost({
+    const dispose = makeHost({
       resolution: resolveSubagentConfig(READY_CONFIG),
       run: RUN,
-    }).mount(fakeContext(service, tools))
+      registry: tools.registry,
+    }).mount(fakeContext(service))
     expect(tools.definitions).toHaveLength(1)
     dispose()
     expect(tools.definitions).toEqual([])
@@ -551,8 +525,12 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
   it('⑤d the injected fibre’s teardown releases the tool too (SUB-06)', () => {
     const service = fakeService()
     const tools = fakeTools()
-    const ctx = fakeContext(service, tools)
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
+    const ctx = fakeContext(service)
+    const host = makeHost({
+      resolution: resolveSubagentConfig(READY_CONFIG),
+      run: RUN,
+      registry: tools.registry,
+    })
     host.mount(ctx)
     expect(tools.definitions).toHaveLength(1)
     // The host tears the subsystem down when the injected service goes away,
@@ -566,28 +544,6 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
     expect(host.status()).toEqual({ state: 'pending', reason: { code: 'awaiting-injection' } })
   })
 
-  it('⑤e a host with no tool registry still gets the provider, and says why the tool is absent', () => {
-    const service = fakeService()
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
-    host.mount(fakeContext(service, null))
-    // The provider is the half that does not need `ctx.tools`: the host's own
-    // `subagent` tool can drive it. Losing the whole subsystem over a missing
-    // tool registry would be the wrong trade.
-    expect(service.listed).toEqual(['cherry'])
-    // The ABSENCE is what this case pins, so the reason has to be the
-    // missing-registry one. Both arms report `ready-without-tool` and name the
-    // tool, and only the nested problem says which of the two hosts this is.
-    expect(host.status()).toEqual({
-      state: 'ready',
-      reason: {
-        code: 'ready-without-tool',
-        providerName: 'cherry',
-        toolName: 'cherry_subagent',
-        problem: { code: 'no-tools-service' },
-      },
-    })
-  })
-
   it('⑤h a seam with no `startActivation` gets the provider but not the tool', () => {
     // Two different hosts, two different reasons. Collapsing them into one
     // "the tool is missing" is how a reason string starts lying: a registry that
@@ -595,8 +551,12 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
     // `startActivation` is a host-version mismatch on the subagent service.
     const service = fakeService({ noActivation: true })
     const tools = fakeTools()
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
-    host.mount(fakeContext(service, tools))
+    const host = makeHost({
+      resolution: resolveSubagentConfig(READY_CONFIG),
+      run: RUN,
+      registry: tools.registry,
+    })
+    host.mount(fakeContext(service))
     expect(service.listed).toEqual(['cherry'])
     expect(tools.definitions).toEqual([])
     expect(host.status()).toEqual({
@@ -610,6 +570,29 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
     })
   })
 
+  it('⑤m a host with no included registry gets the provider but not the tool', () => {
+    // A host without `tools.include` cannot expose any per-Agent set. The
+    // provider is still useful to the host's own subagent tool, but claiming a
+    // `cherry_subagent` registration would promise the model a tool the host
+    // never shows.
+    const service = fakeService()
+    const host = createSubagentHost({
+      resolution: resolveSubagentConfig(READY_CONFIG),
+      run: RUN,
+    })
+    host.mount(fakeContext(service))
+    expect(service.listed).toEqual(['cherry'])
+    expect(host.status()).toEqual({
+      state: 'ready',
+      reason: {
+        code: 'ready-without-tool',
+        providerName: 'cherry',
+        toolName: 'cherry_subagent',
+        problem: { code: 'no-tools-service' },
+      },
+    })
+  })
+
   it('⑤i the tool is registered under the CONFIGURED `toolName` (SUB-04)', () => {
     // `SubagentConfig.toolName` is validated, defaulted and pinned by its own
     // tests, so a hardcoded name here would be a config field that does nothing:
@@ -617,11 +600,12 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
     // and the registry ignore it.
     const service = fakeService()
     const tools = fakeTools()
-    const host = createSubagentHost({
+    const host = makeHost({
       resolution: resolveSubagentConfig({ ...READY_CONFIG, toolName: 'custom_delegate' }),
       run: RUN,
+      registry: tools.registry,
     })
-    host.mount(fakeContext(service, tools))
+    host.mount(fakeContext(service))
     expect(tools.definitions.map((definition) => definition.name)).toEqual(['custom_delegate'])
     // The status quotes the CONFIGURED name too: a line that says
     // `cherry_subagent` while the registry holds `custom_delegate` sends the
@@ -639,9 +623,11 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
     // whose fake never touches `this`, and total in production.
     const service = fakeService()
     const tools = fakeTools()
-    createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN }).mount(
-      fakeContext(service, tools),
-    )
+    makeHost({
+      resolution: resolveSubagentConfig(READY_CONFIG),
+      run: RUN,
+      registry: tools.registry,
+    }).mount(fakeContext(service))
     const tool = tools.definitions[0]!
     await tool.execute(
       { description: 'audit', prompt: 'list the gaps' },
@@ -657,8 +643,12 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
     // reason has to say which half is missing.
     const service = fakeService()
     const tools = fakeTools({ refuse: new Error('duplicate tool name: cherry_subagent') })
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
-    expect(() => host.mount(fakeContext(service, tools))).not.toThrow()
+    const host = makeHost({
+      resolution: resolveSubagentConfig(READY_CONFIG),
+      run: RUN,
+      registry: tools.registry,
+    })
+    expect(() => host.mount(fakeContext(service))).not.toThrow()
     expect(service.listed).toEqual(['cherry'])
     expect(host.status()).toEqual({
       state: 'ready',
@@ -676,10 +666,11 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
   it('⑤l a refused tool registration still releases the provider', () => {
     const service = fakeService()
     const tools = fakeTools({ refuse: new Error('duplicate tool name') })
-    const dispose = createSubagentHost({
+    const dispose = makeHost({
       resolution: resolveSubagentConfig(READY_CONFIG),
       run: RUN,
-    }).mount(fakeContext(service, tools))
+      registry: tools.registry,
+    }).mount(fakeContext(service))
     dispose()
     // The disposer is assembled from BOTH releases; a throw in the tool half
     // must not leave the provider half unreachable.
@@ -689,8 +680,12 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
   it('⑤f a refused provider registration does not leave a tool behind', () => {
     const service = fakeService({ refuse: new Error('DUPLICATE_PROVIDER: cherry') })
     const tools = fakeTools()
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
-    host.mount(fakeContext(service, tools))
+    const host = makeHost({
+      resolution: resolveSubagentConfig(READY_CONFIG),
+      run: RUN,
+      registry: tools.registry,
+    })
+    host.mount(fakeContext(service))
     // A tool addressing a provider that is not registered is a trap for the
     // model: the call would fail with "unknown provider" at delegation time,
     // long after the settings page said the subsystem was on.
@@ -699,194 +694,18 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
   })
 })
 
-/**
- * ⑥ — the STEP-TIME activation condition (`ctx.tools.register(definition, { when })`).
- *
- * Why the tool needs one at all: the delegation tool is registered by the
- * SUBAGENT subsystem, not by the shared family registration, so without its own
- * condition it would stay visible in every workspace, including the ones the
- * operator excluded. The host consults `when` per step and drops the tool from
- * both the declaration list and dispatch.
- *
- * Three things about the host contract shape the code below, and each has its
- * own case because each is a way to get it wrong silently:
- *
- *  1. `when` is called with a CONTEXT OBJECT, not an agent id — reading
- *     `context.agent.id` is the whole body, and a test that passes an id would
- *     pin the wrong shape;
- *  2. a REJECTION is not "unavailable": `ToolsService.resolve` wraps it in a
- *     `ToolActivationError`, which FAILS THE WHOLE STEP PREPARATION — so a
- *     throwing predicate must be caught here, not propagated;
- *  3. the verdict is read at STEP time. Capturing it at registration would pin
- *     the answer for the life of the process, and a config save that grants a
- *     workspace would never take effect.
- */
-describe('the tool is gated per step by the scope judgement (SUB-04)', () => {
-  /** A `when` extracted from the one registration, or a failure naming why not. */
-  function whenOf(tools: ReturnType<typeof fakeTools>): (context: ActivationContext) => boolean {
-    const registration = tools.registrations[0]
-    if (registration?.when === undefined) throw new Error('the tool was registered without a `when`')
-    return registration.when
-  }
-
-  it('⑥a the condition asks `allowedFor` about the STEP’s agent', () => {
-    const service = fakeService()
-    const tools = fakeTools()
-    const asked: string[] = []
-    createSubagentHost({
-      resolution: resolveSubagentConfig(READY_CONFIG),
-      run: RUN,
-      allowedFor: (agentId) => {
-        asked.push(agentId)
-        return agentId === 'allowed'
-      },
-    }).mount(fakeContext(service, tools))
-    const when = whenOf(tools)
-    expect(when({ agent: { id: 'allowed' } })).toBe(true)
-    expect(when({ agent: { id: 'blocked' } })).toBe(false)
-    // Per CALL, not once at registration: two contexts, two answers, two asks.
-    expect(asked).toEqual(['allowed', 'blocked'])
-  })
-
-  it('⑥b without `allowedFor` the registration is made with ONE argument', () => {
-    // Not `{ when: undefined }`: an unconditional registration is the shape every
-    // host already understands, and a literal option object would be a change to
-    // hosts that never asked for the experiment's scope gate.
-    const service = fakeService()
-    const tools = fakeTools()
-    createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN }).mount(
-      fakeContext(service, tools),
-    )
-    expect(tools.registrations).toHaveLength(1)
-    expect(tools.registrations[0]).toBeUndefined()
-  })
-
-  it('⑥c it is LATE-BOUND: a predicate taken before the answer changes still sees the change', () => {
-    // The production shape: `apply` builds the closure once, long before any
-    // agent exists or any judgement is cached, and the host calls it per step.
-    const service = fakeService()
-    const tools = fakeTools()
-    let visible = false
-    createSubagentHost({
-      resolution: resolveSubagentConfig(READY_CONFIG),
-      run: RUN,
-      allowedFor: () => visible,
-    }).mount(fakeContext(service, tools))
-    const when = whenOf(tools)
-    expect(when({ agent: { id: 'a1' } })).toBe(false)
-    visible = true
-    expect(when({ agent: { id: 'a1' } })).toBe(true)
-  })
-
-  it('⑥d a throwing predicate answers `false` and logs — it must not fail the step', () => {
-    // `ToolsService.resolve` turns a `when` rejection into a `ToolActivationError`
-    // that fails STEP PREPARATION: propagating would take the whole turn down,
-    // every turn, over one tool. Fail-closed + a log is the only safe answer.
-    const service = fakeService()
-    const tools = fakeTools()
-    const log = vi.fn()
-    createSubagentHost({
-      resolution: resolveSubagentConfig(READY_CONFIG),
-      run: RUN,
-      allowedFor: () => {
-        throw new Error('scope blew up')
-      },
-      log,
-    }).mount(fakeContext(service, tools))
-    const when = whenOf(tools)
-    expect(when({ agent: { id: 'a1' } })).toBe(false)
-    expect(log).toHaveBeenCalledTimes(1)
-    expect(String(log.mock.calls[0]?.[0])).toContain('作用域')
-  })
-
-  it('⑥e a context with no agent object answers `false` rather than throwing', () => {
-    // Structural, not hypothetical: this file's `ToolsRegistry` types the context
-    // as `{ agent: { id } }`, but the condition is the ONE thing a host calls
-    // into our code from a shape we do not control.
-    const service = fakeService()
-    const tools = fakeTools()
-    createSubagentHost({
-      resolution: resolveSubagentConfig(READY_CONFIG),
-      run: RUN,
-      allowedFor: () => true,
-    }).mount(fakeContext(service, tools))
-    const when = whenOf(tools) as unknown as (context: unknown) => boolean
-    expect(when({})).toBe(false)
-    expect(when(undefined)).toBe(false)
-  })
-})
-
-/**
- * ⑦ — the CAPABILITY PROBE: a host that predates `ToolRegistrationOptions`.
- *
- * The condition is only a leak fix on a host that HONOURS it. `ctx.tools.resolve`
- * is the resolver that evaluates the conditions, so it ships with the option and
- * not before — our own host snapshot for `0.2.0-rc.2` (a host BELOW the
- * advertised floor) records `register(definition): () => void` with no
- * options object at all.
- *
- * What makes this worth its own cases rather than a comment: such a host IGNORES
- * a second argument. `register(definition, { when })` succeeds, the tool lands
- * unconditionally, the status says `ready`, and the leak is back — silently, on
- * the hosts the fix was written for. Nothing upstream errors, so the refusal has
- * to come from here.
- */
-describe('a host without the activation resolver gets no ungated tool (SUB-04)', () => {
-  it('⑦a no `tools.resolve` means the tool is NOT registered, and the reason says why', () => {
-    const service = fakeService()
-    const tools = fakeTools({ noResolve: true })
-    const host = createSubagentHost({
-      resolution: resolveSubagentConfig(READY_CONFIG),
-      run: RUN,
-      allowedFor: () => true,
-    })
-    host.mount(fakeContext(service, tools))
-    expect(tools.definitions).toEqual([])
-    expect(tools.registrations).toEqual([])
-    // The PROVIDER is still registered: the host's own `subagent` tool can drive
-    // it, and a missing gate must not cost the operator the whole experiment.
-    expect(service.listed).toEqual(['cherry'])
-    expect(host.status()).toEqual({
-      state: 'ready',
-      reason: {
-        code: 'ready-without-tool',
-        providerName: 'cherry',
-        toolName: 'cherry_subagent',
-        problem: { code: 'no-step-condition' },
-      },
-    })
-  })
-
-  it('⑦b the probe only guards the GATED registration: no `allowedFor` ⇒ no probe', () => {
-    // Without a condition there is nothing to honour, so an unconditional
-    // registration is exactly right even on the oldest host — and gating it on
-    // `resolve` would break the one path that never needed the option.
-    const service = fakeService()
-    const tools = fakeTools({ noResolve: true })
-    const host = createSubagentHost({ resolution: resolveSubagentConfig(READY_CONFIG), run: RUN })
-    host.mount(fakeContext(service, tools))
-    expect(tools.definitions).toHaveLength(1)
-    expect(tools.registrations[0]).toBeUndefined()
-    expect(host.status()).toEqual({
-      state: 'ready',
-      reason: { code: 'ready', providerName: 'cherry', toolName: 'cherry_subagent' },
-    })
-  })
-})
-
 describe('the 0.3.0 registry seam (SUB-08)', () => {
   it('⑧a registers the delegation tool into the registry, with no `when`', () => {
     const service = fakeService()
     const tools = fakeTools()
-    const ctx = fakeContext(service, tools)
-    const registry = new CherryToolRegistry()
     const resolution = resolveSubagentConfig(READY_CONFIG)
     if (resolution.kind !== 'ready') throw new Error('fixture must be ready')
-    const host = createSubagentHost({ resolution, run: RUN, registry })
-    host.mount(ctx)
-    // The registry branch, not the old `ctx.tools.register(..., { when })`.
-    expect(tools.registrations).toEqual([])
-    expect(registry.get(resolution.config.toolName)?.name).toBe(resolution.config.toolName)
+    const host = makeHost({ resolution, run: RUN, registry: tools.registry })
+    host.mount(fakeContext(service))
+    expect(tools.definitions.map((definition) => definition.name)).toEqual([
+      resolution.config.toolName,
+    ])
+    expect(tools.registry.get(resolution.config.toolName)?.name).toBe(resolution.config.toolName)
     expect(host.status()).toEqual({
       state: 'ready',
       reason: {

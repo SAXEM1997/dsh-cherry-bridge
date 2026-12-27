@@ -12,7 +12,7 @@ import type { CherryActivationSpec } from '../../src/subagentTool.js'
  * why this file has no clock and no fake.
  *
  * The shape is transcribed from the host's own delegation tool
- * (`@deepseek-ai/dsh-tool-subagent@0.2.2-rc.1`, `lib/index.js`), because a
+ * (`@deepseek-ai/dsh-subagent@0.4.0-rc.1`), because a
  * second spelling of `startActivation`'s spec is a second thing to get wrong.
  * What is NOT transcribed is the wording: that tool's `inheritsParentContext:
  * false` branch is the one that applies here (SUB-05), but its prompt does not
@@ -180,8 +180,11 @@ describe('cherry_subagent execute', () => {
     // The label is the display title the child's catalog entry and the Cherry
     // session title both use.
     expect(spec.label).toBe('audit the parser')
-    expect(spec.request.prompt).toEqual([{ type: 'text', text: ARGS.prompt }])
-    expect(spec.request.parent).toBe(PARENT)
+    expect(spec.prompt).toEqual([{ type: 'text', text: ARGS.prompt }])
+    expect(spec.parent).toBe(PARENT)
+    // The 0.3.0 seam is flat; a dual-shape implementation that also sends the
+    // old nested `request` would pass every field assertion above.
+    expect(spec).not.toHaveProperty('request')
     // The parent's cancellation is the run's: without it a disposed parent leaves
     // the child running.
     expect(spec.signal).toBe(controller.signal)
@@ -197,13 +200,13 @@ describe('cherry_subagent execute', () => {
     await tool.execute(ARGS, exec())
     // Omitted, NOT defaulted here: the seam resolves a missing cwd against the
     // parent's own working directory, and inventing one would bypass that.
-    expect(seam.specs[0]!.request).not.toHaveProperty('cwd')
+    expect(seam.specs[0]!).not.toHaveProperty('cwd')
     await tool.execute({ ...ARGS, cwd: '/w/dsh' }, exec())
-    expect(seam.specs[1]!.request.cwd).toBe('/w/dsh')
+    expect(seam.specs[1]!.cwd).toBe('/w/dsh')
     // An EMPTY string is the same as absent: forwarding it would make the seam
     // resolve the child directory against `''`, which is not a directory.
     await tool.execute({ ...ARGS, cwd: '' }, exec())
-    expect(seam.specs[2]!.request).not.toHaveProperty('cwd')
+    expect(seam.specs[2]!).not.toHaveProperty('cwd')
   })
 
   it('④d returns the id the seam minted, and the device the call routed to (SUB-62)', async () => {

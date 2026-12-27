@@ -40,7 +40,7 @@ flowchart TB
 
 ## Install
 
-> **DSH version requirement**: `>=0.2.2-rc.1 <0.4.0-0` (declared via `engines.dsh` in `package.json`; when unmet the bundle is skipped and its settings-page row disabled — `dsh plugin allow-version` grants an explicit exemption). From 0.3.0-rc.1 the tool registry is `ctx.tools.include`; the sixteen `cherry_*` tools and the scope subsystem are adapted, and the settings page now runs on the React 19 toolchain (its tests pass and the bundle is rebuilt). The subagent/cwd seam is verified too: 0.3.0's `SubagentActivationSpec` still carries `cwd`, and this plugin's `cherry_subagent` still routes by device/workspace; the removal in 0.3.0 is the host's own `dsh-tool-subagent` `cwd` parameter, not this plugin's. The real 0.3.0 desktop's settings page and subagent run are still not exercised — do not treat 0.3.0 as fully supported before that pass. The `includePrerelease` semantics also match **0.2.3-alpha.\*** and **0.3.0-rc.\***; 0.2.3-alpha.\* bumps cordis to `4.2.0-alpha.2` and node to `^24.22.3` and is **not verified against this plugin** — it passes the gate and is unsupported in practice.
+> **DSH version requirement**: `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0` (declared via `engines.dsh` in `package.json`; when unmet the bundle is skipped and its settings-page row disabled — `dsh plugin allow-version` grants an explicit exemption). From 0.3.0-rc.1 the tool registry is `ctx.tools.include`; the 0.4.0-rc.1 workspace main directory (with `Workspace.path` removed), the flat `SubagentActivationSpec`, and the `agent/created` / `agent-preset/selected` event payloads are adapted, so the sixteen `cherry_*` tools and the scope subsystem work. The 0.2.x `when`/`resolve` path is gone, which raises the floor to 0.3.0-rc.1. A real 0.4.0-rc.1 host has been exercised for plugin loading, the workspace list, scope saves and per-Agent tool-set changes; end-to-end `cherry_subagent` delegation and a visual settings-page pass are not done (the former needs a paired Cherry Studio desktop). The 0.3.0-rc.5 host was not re-run live in this pass; the range and the legacy `path` fallback remain. The `includePrerelease` semantics also match **0.3.0-rc.\*** and **0.4.0-rc.\*** plus later 0.4.0 releases; **0.4.0-alpha.\*** is outside the range and remains unsupported even if the gate admits it.
 >
 > **Cherry Studio compatibility**: desktop **2.1.4 – 2.2.8 is verified** (real-machine smokes on 2.2.2 and 2.2.5; 2.2.7/2.2.8 were re-probed on 2026-12-11 for hello and `connection.endpoints`) — the `v3` custom-address QR needs **2.1.8+**, and the `v2` QR of 2.1.4 – 2.1.7 works too; from 2.2.7 a desktop whose **connection path is Relay** publishes a **v4** QR (`endpoints` empty + `relay`), and this plugin **pairs and connects through a relay**: the relay is dialed only after every direct candidate fails (one attempt per round; after a 401/403 the relay is not retried on that connection, and the device card shows `relayProblem` with the reason), its address is stored in the device record and refreshed on every handshake. The **official relay entry requires a Cherry Cloud access grant**, which this plugin cannot present: it answers `relay-grant-required` and points at **self-hosting a relay** (the desktop accepts a custom relay origin) or the official app. The same desktop still emits a `v2`/`v3` QR on the LAN/VPN path. 2.1.9/2.1.10 differ from 2.1.8 on the remote-access face by exactly one robustness fix in the desktop's write chain (PR #22593, no client impact). From 2.2.5 the desktop ships protocol packages `0.10.0` / `0.2.8` instead of `0.8.0` / `0.2.6`, which only ADDS `agent.models.list`, an optional `model` on `agent.sessions.create` and one hello capability bit; the wire version stays `[1]`, and the smoke confirms create → send with an attachment upload → wait → read, images included. Outside that range is unverified: the handshake negotiates protocol version `[1]` only, so an incompatible peer fails loudly as `unreachable` instead of misbehaving. The protocol packages are pinned to `0.13.0` / `0.3.0` (since 2026-12-11, to accept 2.2.7's v4 relay QR; the wire version stays `[1]`, and a 0.10.0 client still speaks to 2.2.8): transport `0.2.6` changes only its licence header and `0.2.8` only `LICENSE` and `package.json` (the JS is byte-identical), while `0.10.0` only ADDS `agent.models.list`, the optional `model` on `agent.sessions.create` and one hello bit over `0.8.0`, which in turn only ADDS `agent.tasks.*` over `0.7.0` — so 2.1.10's `0.7.0` / `0.2.5`, 2.2.2's `0.8.0` / `0.2.6` and 2.2.5's `0.10.0` / `0.2.8` speak the same wire this plugin uses.
 
@@ -299,30 +299,14 @@ exporting `./client`). Through the `settings.section` slot it registers a
 (paste → 6-digit code → verdict), a scope panel, and live state pushed over the
 same-origin SSE feed (`/cherry-remote/api/events`).
 
-The 16 tools appear **per workspace**, by **hiding, not refusing** (in an
-out-of-scope session they never enter the tool table, saving context). The
-seventeenth, `cherry_subagent`, has stricter terms for existing at all: the
-experiment on, its configuration usable, the host providing a subagent service,
-**and that service able to honour the tool** — no `startActivation`, or no
-`tools.resolve` while the scope gate is installed, and it is not registered
-(fail-closed), with the status naming which one (`ready-without-tool`'s
-`problem`):
+The 16 tools and the experimental `cherry_subagent` register into the same per-Agent tool registry, and scope decides visibility: an out-of-scope Agent's tool set does not contain them (hiding, not refusing, saving context). The mechanism is the host's 0.3.0 `ctx.tools.include`; scope writes each Agent's visible set with `registry.set(agent, names)`. `cherry_subagent` additionally requires the experiment on, a usable configuration, a host subagent service, and a `startActivation` method; when one is missing it is not registered (fail-closed) and the status names which (`ready-without-tool`'s `problem`). A host without `tools.include` reports scope `unsupported`, and `cherry_subagent` is not registered either (`no-tools-service`).
 
-- **Default is nobody**: a missing, corrupt or unreadable scope document is
-  treated as `selected` + an empty list (fail-closed).
-- **`Selected workspaces only`**: only sessions inside ticked workspaces can see
-  the tools; sessions with no workspace never do.
+- **Default is nobody**: a missing, corrupt or unreadable scope document is treated as `selected` + an empty list (fail-closed).
+- **`Selected workspaces only`**: only sessions inside ticked workspaces can see the tools; sessions with no workspace never do.
 - **`Global`**: visible everywhere; the ticks play no part.
-- **Saves take effect immediately**: the next model step's condition reads the
-  new document, effective from the **next turn** — no restart, no new session.
-- **Scope governs tools only**: the settings page and `/cherry-remote/api` are
-  never scope-gated, so an excluded workspace can rescue itself.
-- **No pretending**: on `pending` / `unsupported` host capability the panel says
-  so and the sixteen stay **unregistered** (fail-closed). The seventeenth,
-  `cherry_subagent`, is the one exception — it is registered by the subagent
-  subsystem on its own switch, so a scope degradation does not remove it; it
-  carries a **per-step** visibility condition instead, so the degradation does
-  not make it visible everywhere either.
+- **Saves take effect immediately**: a save rewrites each live Agent's tool set, effective from the **next model step** — no restart, no new session.
+- **Scope governs tools only**: the settings page and `/cherry-remote/api` are never scope-gated, so an excluded workspace can rescue itself.
+- **No pretending**: on `pending` / `unsupported` host capability the panel says so. Under `unsupported` neither the sixteen nor `cherry_subagent` is registered; under `pending` the sixteen are not registered yet, and `cherry_subagent` may already enter the registry when `tools.include` exists, but it has no per-Agent set and stays invisible to the model. `cherry_subagent` is not an exception — it follows the same scope judgement.
 
 For development run `npm run dev:ui` — a DSH host must already be running at
 `http://127.0.0.1:23023`; override with

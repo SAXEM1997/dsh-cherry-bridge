@@ -10,6 +10,7 @@ import { SessionSubscriptions } from '../../src/subscriptions.js'
 import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * The `cherry_send` ARGUMENT face — what this plugin answers locally instead of
@@ -49,18 +50,15 @@ afterEach(async () => {
   consoleInfo.mockRestore()
 })
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -121,7 +119,7 @@ async function makeRig(): Promise<Rig> {
       throw new Error('the send-guard suite never evicts')
     },
   }
-  registerCherryTools(ctx, deps, {})
+  registerCherryTools(ctx, deps, {}, ctx.registry)
   await connection.connect()
 
   const rig: Rig = {

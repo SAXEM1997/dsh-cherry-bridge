@@ -11,6 +11,7 @@ import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #421: the session-level model selection the 2.2.5 desktop introduced
@@ -30,20 +31,15 @@ import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
 
 interface FakeCtx extends CherryToolsContext {
   readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
 }
 
 function makeCtx(): FakeCtx {
-  const definitions: CherryToolDefinition[] = []
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -132,7 +128,7 @@ async function makeRig(options: FakeCherryOptions = {}): Promise<Rig> {
       throw new Error('the model-selection suite never evicts')
     },
   } as unknown as CherryToolsDeps
-  registerCherryTools(ctx, deps, {})
+  registerCherryTools(ctx, deps, {}, ctx.registry)
 
   const connection = connect('dev-A')
   await connection.connect()

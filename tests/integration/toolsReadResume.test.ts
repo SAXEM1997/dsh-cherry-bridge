@@ -16,6 +16,7 @@ import type {
 } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakeMessageRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #26 acceptance suite: `messagesResumeCursor` is an INPUT.
@@ -47,18 +48,15 @@ import type { FakeCherryOptions, FakeMessageRecord } from '../loopback/fakeCherr
  * integration suites that need their own fixture story.
  */
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -152,7 +150,7 @@ async function makeRig(options: FakeCherryOptions = {}, dial = true): Promise<Ri
     },
   }
   const engine: CherryToolEngineOptions = {}
-  registerCherryTools(ctx, deps, engine)
+  registerCherryTools(ctx, deps, engine, ctx.registry)
   if (dial) await connectDevice('dev-A').connect()
 
   const tool = (name: string): CherryToolDefinition => {

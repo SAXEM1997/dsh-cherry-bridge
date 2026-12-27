@@ -15,6 +15,7 @@ import type {
 } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakeMessageRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #212: the peer's UN-ACKED DELIVERY WINDOW.
@@ -38,18 +39,15 @@ import type { FakeCherryOptions, FakeMessageRecord } from '../loopback/fakeCherr
  * the client's opinion of either.
  */
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -156,7 +154,7 @@ async function makeRig(options: FakeCherryOptions = {}, rigOptions: RigOptions =
       throw new Error('the un-acked-window suite never evicts a device')
     },
   }
-  registerCherryTools(ctx, deps, rigOptions.engine ?? {})
+  registerCherryTools(ctx, deps, rigOptions.engine ?? {}, ctx.registry)
   const connection = connect('dev-A')
   await connection.connect()
 

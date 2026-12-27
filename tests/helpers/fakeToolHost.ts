@@ -1,16 +1,17 @@
 /**
- * A fake `@deepseek-ai/dsh-tools` HOST for the step-time scope path (#343/#345).
+ * A fake `@deepseek-ai/dsh-tools` HOST for the per-agent scope path (#343/#345).
  *
- * It models exactly the two facts the scope subsystem now relies on: a `tools`
- * face with `register` + `resolve`, and a dynamic `inject(['agents',
- * 'workspaceRegistry'], …)` whose callback hands back the live agents and the
- * registry. There is deliberately no `restrict`/`guard`/`schemas`/event surface:
- * the plugin's `engines.dsh` floor is `>=0.2.2-rc.1`, so the legacy path is gone.
+ * It models the 0.3.0 facts the scope subsystem relies on: a `tools` face with
+ * `include`, an injected ctx with `agents` (`list`/`get`), `workspaceRegistry`
+ * and `on`, and the `agent/created` event carrying `{agent, source}`. The 0.2.x
+ * `register(..., { when })`/`resolve` path is no longer carried (floor
+ * `>=0.3.0-rc.1`).
  */
 import type { ScopeHostContext } from '../../src/toolScopeHost.js'
+import type { ToolRegistryView } from '../../src/toolRegistry.js'
 
 /** One capability of the plugin root's `tools` face, removable by a fixture. */
-export type FakeCapability = 'register' | 'resolve'
+export type FakeCapability = 'include'
 
 export interface FakeHostOptions {
   /** Register the injection callback WITHOUT calling it — the "依赖尚未到达" state. */
@@ -19,13 +20,18 @@ export interface FakeHostOptions {
   injectThrows?: boolean
   /** Capabilities to REMOVE from the plugin root's `tools` face. */
   without?: readonly FakeCapability[]
+  /** The 0.4 workspace registry's `environments.mainDirectory` lookup. */
+  environments?: { mainDirectory(id: string): string }
 }
 
 /** One workspace registry entry, in the shape `list()` returns. */
 export interface FakeWorkspace {
   id: string
   title?: string
-  path: string
+  /** Present through DSH 0.3; removed in 0.4 (use `defaultEnvironmentId`). */
+  path?: string
+  /** The 0.4 shape: the environment whose main directory is the workspace root. */
+  defaultEnvironmentId?: string
   sessionIds?: readonly string[]
 }
 
@@ -47,8 +53,7 @@ export class FakeToolHost {
   readonly root: ScopeHostContext
 
   readonly #options: FakeHostOptions
-  #names = new Map<string, { name: string; description: string; parameters?: unknown }>()
-  #conditions = new Map<string, (context: { readonly agent: unknown }) => boolean | Promise<boolean>>()
+  #registry: ToolRegistryView | undefined
   #live = new Map<string, FakeAgentRecord>()
   #effectDisposers: Array<() => void> = []
   #injectionCallbacks: Array<(ctx: unknown) => void | (() => void)> = []
@@ -56,6 +61,7 @@ export class FakeToolHost {
   #registrationCalls = 0
   #duplicateRegistrations = 0
   #workspaces: FakeWorkspace[] = []
+  #onHandlers = new Map<string, (payload: unknown, second?: unknown) => void>()
 
   injectedEffectRuns = 0
   /** Anything that ESCAPED an injected `effect` body. */
@@ -65,8 +71,7 @@ export class FakeToolHost {
     this.#options = options
 
     const tools: NonNullable<ScopeHostContext['tools']> = {
-      register: (definition, options) => this.#register(definition, options),
-      resolve: async (context) => context.agent,
+      include: (registry) => this.#include(registry),
     }
     for (const capability of options.without ?? []) {
       delete (tools as Record<string, unknown>)[capability]
@@ -87,14 +92,9 @@ export class FakeToolHost {
     }
   }
 
-  /** The names currently in the global registry. */
+  /** The names currently in the included registry. */
   registeredNames(): string[] {
-    return [...this.#names.keys()]
-  }
-
-  /** How many registered definitions carry a step-time condition. */
-  whenConditions(): number {
-    return this.#conditions.size
+    return this.#registry?.getAll().map((definition) => definition.name) ?? []
   }
 
   /** The key set the LAST `inject` asked for — the plugin's own runtime list. */
@@ -102,16 +102,10 @@ export class FakeToolHost {
     return this.injectKeyCalls[this.injectKeyCalls.length - 1] ?? []
   }
 
-  /** The step-time view: every registered name whose `when` answers true for this agent. */
-  async resolvedView(agentId: string): Promise<string[]> {
-    const record = this.#live.get(agentId)
-    const agent = record ?? { id: agentId, session: { header: {} } }
-    const admitted: string[] = []
-    for (const name of this.#names.keys()) {
-      const when = this.#conditions.get(name)
-      if (when === undefined || (await when({ agent }))) admitted.push(name)
-    }
-    return admitted
+  /** The per-agent view: the names the registry holds for this agent. */
+  resolvedView(agentId: string): string[] {
+    const record = this.#live.get(agentId) ?? { id: agentId, session: { header: {} } }
+    return this.#registry?.getAll(record).map((definition) => definition.name) ?? []
   }
 
   setWorkspaces(workspaces: readonly FakeWorkspace[]): void {
@@ -119,13 +113,16 @@ export class FakeToolHost {
   }
 
   addAgent(seed: FakeAgentSeed): void {
-    this.#live.set(seed.id, {
+    const record: FakeAgentRecord = {
       id: seed.id,
       session: { header: { ...(seed.cwd === undefined ? {} : { cwd: seed.cwd }) } },
-    })
+    }
+    this.#live.set(seed.id, record)
+    // The 0.3.0 event shape: the scope host reads `{agent, source}`.
+    this.#onHandlers.get('agent/created')?.({ agent: record, source: 'created' })
   }
 
-  /** Total `register()` calls, including ones a later mount replaced. */
+  /** Total `registry.register()` calls, including ones a later mount replaced. */
   registrationCalls(): number {
     return this.#registrationCalls
   }
@@ -167,18 +164,42 @@ export class FakeToolHost {
   }
 
   #injectedContext(): {
-    agents: { list(): unknown }
-    workspaceRegistry: { list(): unknown; resolveByPath(path: string): Promise<unknown | undefined> }
+    agents: { list(): unknown; get(id: string): unknown }
+    workspaceRegistry: {
+      list(): unknown
+      resolveByPath(path: string): Promise<unknown | undefined>
+      environments?: { mainDirectory(id: string): string }
+    }
     effect(cb: () => () => void): unknown
+    on(event: string, callback: (payload: unknown, second?: unknown) => void): () => void
   } {
     return {
-      agents: { list: () => [...this.#live.values()] },
+      agents: { list: () => [...this.#live.values()], get: (id) => this.#live.get(id) },
       workspaceRegistry: {
-        list: () => this.#workspaces.map(({ id, title, path }) => ({ id, title, path })),
-        resolveByPath: async (path: string) =>
-          this.#workspaces.find((workspace) => workspace.path === path),
+        list: () =>
+          this.#workspaces.map(({ id, title, path, defaultEnvironmentId }) => ({
+            id,
+            title,
+            path,
+            defaultEnvironmentId,
+          })),
+        resolveByPath: async (path: string) => {
+          const direct = this.#workspaces.find((workspace) => workspace.path === path)
+          if (direct !== undefined) return direct
+          const environments = this.#options.environments
+          if (environments === undefined) return undefined
+          return this.#workspaces.find(
+            (workspace) =>
+              workspace.defaultEnvironmentId !== undefined &&
+              environments.mainDirectory(workspace.defaultEnvironmentId) === path,
+          )
+        },
+        ...(this.#options.environments === undefined
+          ? {}
+          : { environments: this.#options.environments }),
       },
       effect: this.root.effect!,
+      on: (event, callback) => this.#on(event, callback),
     }
   }
 
@@ -194,21 +215,33 @@ export class FakeToolHost {
     return () => {}
   }
 
-  #register(
-    definition: { readonly name: string; readonly description: string; readonly parameters?: unknown },
-    options?: {
-      when?(context: { readonly agent: unknown; readonly signal?: AbortSignal }): boolean | Promise<boolean>
-    },
-  ): () => void {
-    this.#registrationCalls += 1
-    if (this.#names.has(definition.name)) this.#duplicateRegistrations += 1
-    const when = options?.when
-    if (when === undefined) this.#conditions.delete(definition.name)
-    else this.#conditions.set(definition.name, when)
-    this.#names.set(definition.name, definition)
+  #on(event: string, callback: (payload: unknown, second?: unknown) => void): () => void {
+    this.#onHandlers.set(event, callback)
     return () => {
-      this.#names.delete(definition.name)
-      this.#conditions.delete(definition.name)
+      if (this.#onHandlers.get(event) === callback) this.#onHandlers.delete(event)
     }
+  }
+
+  #include(registry: ToolRegistryView): () => void {
+    this.#registry = registry
+    const candidate = registry as ToolRegistryView & {
+      register?: (definition: {
+        readonly name: string
+        readonly description: string
+        readonly parameters?: unknown
+      }) => () => void
+    }
+    const original = candidate.register
+    if (typeof original === 'function') {
+      const bound = original.bind(registry)
+      candidate.register = (definition) => {
+        this.#registrationCalls += 1
+        if (registry.getAll().some((entry) => entry.name === definition.name)) {
+          this.#duplicateRegistrations += 1
+        }
+        return bound(definition)
+      }
+    }
+    return () => {}
   }
 }

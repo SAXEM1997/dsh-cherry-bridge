@@ -15,6 +15,7 @@ import { CHERRY_TOOL_NAMES, cherryScopeToolNames, registerCherryTools } from '..
 import { CHERRY_SUBAGENT_TOOL_DEFAULT } from '../../src/defaults.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
 import { ToolScopeState } from '../../src/toolScope.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 import { pairWithPayload } from '../../src/pairing.js'
 import {
   DEFAULT_CONTENT_READ_BUDGET_PER_SECOND,
@@ -201,20 +202,15 @@ function waitForState(connection: DeviceConnection, want: DeviceState[], timeout
 
 interface FakeCtx extends CherryToolsContext {
   readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
 }
 
 function makeToolCtx(): FakeCtx {
-  const definitions: CherryToolDefinition[] = []
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -279,7 +275,7 @@ async function makeRig(options: RigOptions = {}): Promise<Rig> {
     },
     evict: () => {},
   }
-  registerCherryTools(ctx, deps)
+  registerCherryTools(ctx, deps, {}, ctx.registry)
 
   if (options.connect !== false) {
     await connection.connect()
@@ -1093,7 +1089,7 @@ describe('④ a full pair → connect → send → interact flow leaks no secret
       subs: () => subscriptions,
       pair: async () => record,
       evict: () => {},
-    })
+    }, {}, ctx.registry)
     const call = (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
       const definition = ctx.definitions.find((entry) => entry.name === name)
       if (definition === undefined) throw new Error(`tool ${name} is not registered`)
@@ -1567,15 +1563,16 @@ describe('③ release configuration', () => {
     // `evaluatePluginCompatibility` adjudicates `engines.dsh` ALONE (peers are
     // ignored when it is present), so this field is the gate's only input.
     //
-    // The bounds are deliberate: 0.2.2-rc.1 is the first release on the
-    // `tools.resolve` line the 0.2.x scope gate requires (introduced in
-    // dsh-tools 0.2.2-alpha.2); the plugin also speaks 0.3.0's `tools.include`
-    // seam, so the range now spans the whole 0.3.0 prerelease family. `-0` on
-    // the upper bound excludes 0.4.0 and its prereleases, because app-boot's
-    // ranges let prereleases participate and a bare `<0.4.0` would wave
-    // 0.4.0-rc.1 through. Widening either end is a compat decision that must
-    // pass review, not an edit that slips in.
-    expect(manifest.engines?.dsh).toBe('>=0.2.2-rc.1 <0.4.0-0')
+    // The bounds are deliberate: the plugin requires 0.3.0-rc.1's
+    // `tools.include` seam, so 0.2.x is no longer carried; the second arm
+    // admits the studied 0.4.0-rc.1 line and later 0.4.0 prereleases/final,
+    // while excluding the unstudied 0.4.0 alphas. `-0` on each upper bound
+    // keeps a bare `<0.4.0`/`<0.5.0` from waving the next prerelease through,
+    // because app-boot's ranges let prereleases participate. Widening either
+    // end is a compat decision that must pass review, not an edit that slips in.
+    expect(manifest.engines?.dsh).toBe(
+      '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0',
+    )
     // The lockfile carries its own copy of the root manifest; a `npm install`
     // that is never re-run would otherwise leave it on the old floor.
     const lock = JSON.parse(readFileSync(join(repoRoot, 'package-lock.json'), 'utf8')) as {
@@ -1908,7 +1905,7 @@ describe('③ release configuration', () => {
       },
     }
     const ctx = makeToolCtx()
-    registerCherryTools(ctx, deps)
+    registerCherryTools(ctx, deps, {}, ctx.registry)
     const registered = new Set(ctx.definitions.map((definition) => definition.name))
     const declared = new Set<string>(CHERRY_TOOL_NAMES)
     expect([...declared].filter((name) => !registered.has(name))).toEqual([])

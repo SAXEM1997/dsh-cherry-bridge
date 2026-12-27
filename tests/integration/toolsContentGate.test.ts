@@ -15,6 +15,7 @@ import type {
 } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions, FakeMessageRecord, FakeSessionRecord } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #39: the engine's process-wide gate over `{ref}` assembly.
@@ -129,7 +130,7 @@ async function makeRig(
       throw new Error('the content-gate suite never evicts')
     },
   }
-  registerCherryTools(ctx, deps, rigOptions)
+  registerCherryTools(ctx, deps, rigOptions, ctx.registry)
   await connect('dev-A').connect()
 
   const tool = (name: string): CherryToolDefinition => {
@@ -155,18 +156,15 @@ async function makeRig(
   return rig
 }
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -330,7 +328,7 @@ async function makeTwoDeviceRig(
       throw new Error('the content-gate suite never evicts')
     },
   }
-  registerCherryTools(ctx, deps, engineOptions)
+  registerCherryTools(ctx, deps, engineOptions, ctx.registry)
   await connect('dev-slow').connect()
   await connect('dev-fast').connect()
 

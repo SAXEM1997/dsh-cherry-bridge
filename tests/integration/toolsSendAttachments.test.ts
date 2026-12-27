@@ -18,6 +18,7 @@ import type {
   CherryToolsDeps,
 } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 interface Rig {
   fake: FakeCherry
@@ -42,18 +43,15 @@ afterEach(async () => {
   consoleInfo.mockRestore()
 })
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -156,7 +154,7 @@ async function makeRig(options: {
     fs: () => options.fs ?? memoryFs(files),
     workingDirectory: () => ({ ensure: async () => tmp }),
   }
-  const registered = registerCherryToolsWithEngine(ctx, deps, {})
+  const registered = registerCherryToolsWithEngine(ctx, deps, {}, undefined, ctx.registry)
   await connection.connect()
   const rig: Rig = {
     fake,

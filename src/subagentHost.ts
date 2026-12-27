@@ -44,15 +44,14 @@ import type { CherryToolDefinition } from './tools.js'
 /**
  * Why the model-facing tool is missing while the provider is registered.
  *
- * One code per CAUSE, because they send an operator to four different places:
- * two say the host is too old (a tool registry, a `startActivation`), one says
- * it is too old in a way that would make the tool UNGATED, and one is a name
- * collision only the host can describe.
+ * One code per CAUSE, because they send an operator to two different places:
+ * the host has no included registry (`no-tools-service`) or too old a subagent
+ * seam (`no-start-activation`), and one is a name collision only the host can
+ * describe.
  */
 export type SubagentToolProblem =
   | { readonly code: 'no-tools-service' }
   | { readonly code: 'no-start-activation' }
-  | { readonly code: 'no-step-condition' }
   | { readonly code: 'host-refused'; readonly message: string }
 
 /**
@@ -105,55 +104,6 @@ export interface SubagentsService {
   startActivation?(spec: CherryActivationSpec): Promise<CherryActivation>
 }
 
-/**
- * The step-time activation context `ctx.tools.register`'s `when` receives. Only
- * `agent` is named: the host also passes `modelSelection` and `signal`, and a
- * structural type that named them would have to track the host's own type for
- * fields this file never reads.
- */
-export interface ActivationContextLike {
-  readonly agent: { readonly id: string }
-}
-
-/**
- * The CAPABILITY PROBE for `when`, and the reason it is here.
- *
- * `ctx.tools.resolve` is the step-time resolver: it is what evaluates the
- * registered conditions, so a host that predates `ToolRegistrationOptions` has
- * no use for it and does not ship it. Our own host snapshot for `0.2.0-rc.2`
- * (a host below the advertised floor) records exactly
- * `register(definition): () => void` — no options object at all.
- *
- * That matters because such a host IGNORES a second argument rather than
- * refusing it: `register(definition, { when })` succeeds, the tool is
- * registered unconditionally, the status is `ready`, and the leak the condition
- * exists to close persists with nothing anywhere saying so. Refusing to
- * register is the only honest answer.
- *
- * It is a proxy, and a narrow one: `resolve` is the resolver FOR conditions, so
- * absence is strong evidence the feature is absent, but this plugin has not run
- * against a host in that window. Stated as a proxy rather than as a version
- * test because there is no host-version handle at this seam.
- */
-export interface PredicateCapableTools {
-  resolve?(context: ActivationContextLike): Promise<unknown>
-}
-
-/** The `ctx.tools` face the tool registration needs, structurally. */
-export interface ToolsRegistry extends PredicateCapableTools {
-  /**
-   * @param definition - the model-facing tool.
-   * @param options - the host's `ToolRegistrationOptions`. `when` is consulted
-   *   once per step; `false` drops the tool from BOTH the step's declarations
-   *   and its dispatch, and a REJECTION fails step preparation (which is why
-   *   {@link createSubagentHost}'s condition never throws).
-   */
-  register(
-    definition: CherryToolDefinition,
-    options?: { readonly when?: (context: ActivationContextLike) => boolean },
-  ): () => void
-}
-
 /** The ctx this subsystem mounts on. Structural, like every host face here. */
 export interface SubagentHostContext {
   /**
@@ -176,18 +126,6 @@ export interface SubagentHostContext {
    * never a throw.
    */
   get?(name: string): unknown
-  /**
-   * The tool registry, probed at MOUNT time off the plugin root ctx — a
-   * property read, which is legal HERE and only here: `tools` is a REQUIRED
-   * dependency of this plugin (the root `inject` list), so cordis has already
-   * committed it to our own fibre and the proxy resolves it from there.
-   *
-   * It is deliberately NOT part of {@link INJECT_KEYS}: the provider does not
-   * need `ctx.tools` (the host's own `subagent` tool can drive it), so gating the
-   * whole subsystem on the tool registry would lose a working provider over a
-   * missing unrelated service.
-   */
-  tools?: ToolsRegistry | undefined
 }
 
 /** The injected ctx's face. */
@@ -232,35 +170,17 @@ export function createSubagentHost(parts: {
   /** The delegation runner, bound to this apply's engine. */
   run: CherryProviderDeps['run']
   /**
-   * "May this agent's step be offered the tool?" — the scope judgement, read at
-   * STEP time. Absent ⇒ the tool is registered unconditionally, which is what
-   * every host got before the condition existed.
-   *
-   * It exists because the delegation tool is registered by THIS subsystem, not
-   * by the shared scope registration: without a condition it would be visible in
-   * EVERY workspace, excluded ones included. `when` is the gate the host
-   * consults per step; it drops the tool from the declarations and the dispatch
-   * alike, and the host capability it needs (`tools.resolve`) is guaranteed by
-   * the plugin's engine floor.
-   *
-   * MUST NOT THROW: the host turns a rejection into a `ToolActivationError` that
-   * fails the whole step preparation, so a broken predicate would take down
-   * every turn over one tool. A throw is caught below and read as "not
-   * available".
-   */
-  allowedFor?: (agentId: string) => boolean
-  /**
-   * The 0.3.0 registry: the delegation tool is registered there, not on
-   * `ctx.tools` (whose `{ when }` option the host removed). Its per-agent
-   * visibility comes from the scope host's `set`, which already names this
-   * tool in `cherryScopeToolNames`.
+   * The 0.3.0 registry the assembly included in `ctx.tools`. Its per-agent
+   * visibility comes from the scope host's `set`, which already names this tool
+   * in `cherryScopeToolNames`. Absent when the host has no `tools.include`:
+   * the provider may still register, but the model-facing tool cannot be
+   * visible and is reported as `no-tools-service`.
    */
   registry?: CherryToolRegistry
   log?: (...args: unknown[]) => void
 }): SubagentHost {
   const log = parts.log ?? ((): void => {})
   const resolution = parts.resolution
-  const allowedFor = parts.allowedFor
   let status: SubagentSubsystemStatus =
     resolution.kind === 'disabled'
       ? { state: 'pending', reason: { code: 'disabled' } }
@@ -280,21 +200,13 @@ export function createSubagentHost(parts: {
       // every problem the resolver found.
       if (resolution.kind === 'invalid') return () => {}
 
-      // The static probe of `tools`, off the plugin ROOT ctx — a property read,
-      // legal because `tools` IS in the root fibre's inject list (unlike
-      // `subagents`; see {@link SubagentHostContext.get}). Captured here, at
-      // mount time, so the injected callback reads a value that cannot change
-      // under it.
-      const tools = ctx.tools
-
       /**
        * Register the model-facing tool against the service we just registered a
        * provider on.
        *
-       * Each refusal names its OWN cause: "the host has no tool registry" and
-       * "the seam cannot start an activation" send an operator to different
-       * places, and collapsing them into one `undefined` is how a reason string
-       * starts lying.
+       * The refusal names its OWN cause: a seam that cannot start an
+       * activation is a host-version mismatch, while a registry refusal is a
+       * name collision the host reports itself.
        *
        * @returns the tool's disposer, or the reason there is none.
        */
@@ -302,23 +214,15 @@ export function createSubagentHost(parts: {
         service: SubagentsService,
       ): { release: () => void } | { problem: SubagentToolProblem } => {
         const registry = parts.registry
-        if (registry === undefined && tools === undefined) return { problem: { code: 'no-tools-service' } }
-        // The old path needs `tools`; the guard above and the registry branch
-        // below together guarantee it is present there.
-        const toolService = tools as NonNullable<typeof tools>
+        // No included registry means no Agent can ever see the tool. The old
+        // 0.2.x `tools` fallback is gone, so this is the one capability gate
+        // left; without it the status would claim a registration the host
+        // cannot expose.
+        if (registry === undefined) return { problem: { code: 'no-tools-service' } }
         const startActivation = service.startActivation
         // A service with no `startActivation` cannot honour the tool: registering
         // it would promise the model a delegation that throws on every call.
         if (typeof startActivation !== 'function') return { problem: { code: 'no-start-activation' } }
-        // A host that predates the option ignores it rather than refusing it —
-        // see {@link PredicateCapableTools}. Registering there would leave the
-        // tool ON in every workspace with nothing saying so, which is the exact
-        // failure the condition exists to close, one host generation earlier.
-        // The 0.3.0 registry path has no `when` at all: the scope host's
-        // `set(agent, names)` is the visibility, so the probe does not apply.
-        if (registry === undefined && allowedFor !== undefined) {
-          if (typeof toolService.resolve !== 'function') return { problem: { code: 'no-step-condition' } }
-        }
         const definition = createCherrySubagentTool({
           // SUB-04: the CONFIGURED names. A hardcoded literal here would make
           // `toolName` a config field that validates, defaults and does
@@ -334,27 +238,9 @@ export function createSubagentHost(parts: {
           // not lose its receiver on the way through this closure.
           startActivation: (spec: CherryActivationSpec) => startActivation.call(service, spec),
         })
-        // The 0.3.0 seam: the registry's per-agent set already names this tool
+        // The registry's per-agent set already names this tool
         // (`cherryScopeToolNames`), so registration carries no condition.
-        if (registry !== undefined) return { release: registry.register(definition) }
-        // No predicate ⇒ ONE argument: an unconditional registration, the shape
-        // every host already understands.
-        if (allowedFor === undefined) return { release: toolService.register(definition) }
-        return {
-          release: toolService.register(definition, {
-            when: (context) => {
-              try {
-                return allowedFor(context.agent.id)
-              } catch (error) {
-                // Fail-closed AND swallowed: propagating would fail step
-                // preparation (`ToolActivationError`), taking the whole turn
-                // down over one tool's visibility.
-                log('[cherry-remote] 子智能体工具的作用域判定抛错；本轮按不可见处理', error)
-                return false
-              }
-            },
-          }),
-        }
+        return { release: registry.register(definition) }
       }
 
       const register = (service: SubagentsService | undefined): void => {

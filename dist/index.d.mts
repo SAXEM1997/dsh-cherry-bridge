@@ -139,7 +139,7 @@ type ToolContentBlock = {
  * The execution context the host hands a tool body.
  *
  * A transcription of the two fields this plugin reads out of the host's
- * `ToolRunContext` (`@deepseek-ai/dsh-tools@0.2.2-rc.1`, `contracts.d.ts:231` →
+ * `ToolRunContext` (`@deepseek-ai/dsh-tools@0.4.0-rc.1`, `contracts.d.ts:234` →
  * `ToolExecutionInput`): `agent` is OPTIONAL there because a call can arrive
  * without a delegating agent (a nested/PTC dispatch, a headless run), and
  * `signal` is the caller's required cancellation.
@@ -177,20 +177,11 @@ interface CherryToolDefinition {
    */
   execute(args: Record<string, unknown>, exec?: CherryToolExec): Promise<unknown>;
 }
-/** The host's step-time activation option, as this plugin consumes it. */
-interface ToolStepCondition {
-  when?(context: {
-    readonly agent: unknown;
-    readonly signal?: AbortSignal;
-  }): boolean | Promise<boolean>;
-}
 /** The host's tool registry, as this plugin consumes it. */
 interface ToolsServiceLike {
-  register(definition: CherryToolDefinition, options?: ToolStepCondition): () => void;
   /**
    * The 0.3.0 seam: include one registry whose `get`/`getAll` the host reads at
-   * every step. Absent on 0.2.x hosts, where `register(..., { when })` is the
-   * only per-agent visibility the host understands.
+   * every step. The only seam the plugin carries (0.2.x support was dropped).
    */
   include?(registry: ToolRegistryView): () => void;
 }

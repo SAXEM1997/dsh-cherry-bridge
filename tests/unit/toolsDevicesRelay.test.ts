@@ -7,6 +7,7 @@ import type { DeviceRecord } from '../../src/deviceStore.js'
 import type { DeviceConnection } from '../../src/connection.js'
 import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * #445: `cherry_devices` reports the latched relay. The connection's own dial
@@ -29,20 +30,17 @@ function makeStore(record: DeviceRecord): DeviceStore {
   return store
 }
 
-function makeCtx(): { definitions: CherryToolDefinition[]; ctx: CherryToolsContext } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): {
+  definitions: CherryToolDefinition[]
+  ctx: CherryToolsContext
+  registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    ctx: {
-      tools: {
-        register(definition) {
-          definitions.push(definition)
-          return () => {
-            const index = definitions.indexOf(definition)
-            if (index >= 0) definitions.splice(index, 1)
-          }
-        },
-      },
+    registry,
+    ctx: {},
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -81,10 +79,10 @@ describe('cherry_devices reports a latched relay (#445)', () => {
   it('① a grant-protected relay is a `relayProblem` on the row', async () => {
     const store = makeStore(relayOnlyRecord())
     const connection = { state: 'offline', relayGrantRequired: true } as unknown as DeviceConnection
-    const { definitions, ctx } = makeCtx()
-    registerCherryTools(ctx, depsFor(store, connection), {})
+    const { ctx, registry } = makeCtx()
+    registerCherryTools(ctx, depsFor(store, connection), {}, registry)
 
-    const tool = definitions.find((definition) => definition.name === 'cherry_devices')!
+    const tool = registry.getAll().find((definition) => definition.name === 'cherry_devices')!
     const result = (await tool.execute({})) as {
       devices: Array<{ deviceId: string; relayProblem?: string }>
     }
@@ -97,10 +95,10 @@ describe('cherry_devices reports a latched relay (#445)', () => {
   it('② an ordinary connection carries no `relayProblem`', async () => {
     const store = makeStore(relayOnlyRecord())
     const connection = { state: 'offline', relayGrantRequired: false } as unknown as DeviceConnection
-    const { definitions, ctx } = makeCtx()
-    registerCherryTools(ctx, depsFor(store, connection), {})
+    const { ctx, registry } = makeCtx()
+    registerCherryTools(ctx, depsFor(store, connection), {}, registry)
 
-    const tool = definitions.find((definition) => definition.name === 'cherry_devices')!
+    const tool = registry.getAll().find((definition) => definition.name === 'cherry_devices')!
     const result = (await tool.execute({})) as { devices: Array<Record<string, unknown>> }
 
     expect(result.devices[0]!.relayProblem).toBeUndefined()
@@ -121,10 +119,10 @@ describe('cherry_devices reports a latched relay (#445)', () => {
         return latched
       },
     } as unknown as DeviceConnection
-    const { definitions, ctx } = makeCtx()
-    registerCherryTools(ctx, depsFor(store, connection), {})
+    const { ctx, registry } = makeCtx()
+    registerCherryTools(ctx, depsFor(store, connection), {}, registry)
 
-    const tool = definitions.find((definition) => definition.name === 'cherry_devices')!
+    const tool = registry.getAll().find((definition) => definition.name === 'cherry_devices')!
     const result = (await tool.execute({})) as { devices: Array<Record<string, unknown>> }
 
     expect(result.devices[0]!.relayProblem).toBe('grant-required')

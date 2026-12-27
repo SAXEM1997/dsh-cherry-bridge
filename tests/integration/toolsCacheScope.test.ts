@@ -10,6 +10,7 @@ import { registerCherryTools } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * The engine's SESSION-SCOPED CACHES across TWO live devices.
@@ -34,20 +35,15 @@ import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
 
 interface FakeCtx extends CherryToolsContext {
   readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
 }
 
 function makeCtx(): FakeCtx {
-  const definitions: CherryToolDefinition[] = []
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -217,7 +213,7 @@ async function makeRig(): Promise<Rig> {
       await connection?.close()
     },
   }
-  registerCherryTools(ctx, deps)
+  registerCherryTools(ctx, deps, {}, ctx.registry)
 
   await connect('dev-A').connect()
   await connect('dev-B').connect()

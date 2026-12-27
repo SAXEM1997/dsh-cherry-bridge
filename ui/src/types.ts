@@ -409,7 +409,6 @@ export type SubagentProblem =
 export type SubagentToolProblem =
   | { code: 'no-tools-service' }
   | { code: 'no-start-activation' }
-  | { code: 'no-step-condition' }
   | { code: 'host-refused'; message: string }
 
 /**

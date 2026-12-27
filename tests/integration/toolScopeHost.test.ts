@@ -1,23 +1,36 @@
 /**
- * The step-time scope host (#343/#345): capability probe, the injection gate and
- * ONE registration carrying one shared `when`.
+ * The per-agent scope host (#343/#345) on the 0.3.0 seam: capability probe, the
+ * injection gate and ONE registry included in `ctx.tools`.
  *
- * The legacy per-agent `restrict`/`guard` path is gone — the engine floor is
- * `>=0.2.2-rc.1`, and a host without `tools.resolve` is `unsupported`.
+ * The 0.2.x `when`/`resolve` path is no longer carried — the engine floor is
+ * `>=0.3.0-rc.1`, and a host without `tools.include` is `unsupported`.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { registerAtomically, createToolScopeHost } from '../../src/toolScopeHost.js'
+import { createToolScopeHost } from '../../src/toolScopeHost.js'
 import type { ScopeHostContext, ToolScopeHost } from '../../src/toolScopeHost.js'
 import { ToolScopeState } from '../../src/toolScope.js'
-import { CHERRY_TOOL_NAMES } from '../../src/tools.js'
+import { CHERRY_TOOL_NAMES, registerCherryTools } from '../../src/tools.js'
+import type { CherryToolDefinition } from '../../src/tools.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
+import { DeviceStore } from '../../src/deviceStore.js'
 import { FakeToolHost } from '../helpers/fakeToolHost.js'
 import type { FakeHostOptions } from '../helpers/fakeToolHost.js'
 
 const FAMILY = [...CHERRY_TOOL_NAMES]
 const W1 = { id: 'w1', title: 'W1', path: '/work/w1' }
+
+/** A registry whose SECOND registration throws — the atomicity probe. */
+class RefusingRegistry extends CherryToolRegistry {
+  #calls = 0
+  override register(definition: CherryToolDefinition): () => void {
+    this.#calls += 1
+    if (this.#calls === 2) throw new Error('host refused the family')
+    return super.register(definition)
+  }
+}
 
 interface Fixture {
   fake: FakeToolHost
@@ -29,29 +42,43 @@ interface Fixture {
 
 let live: Fixture[] = []
 
+/** The deps the family registration never calls; only the definitions matter. */
+function dummyDeps(): Parameters<typeof registerCherryTools>[1] {
+  return {
+    store: new DeviceStore('/nonexistent/devices.json'),
+    connect: () => {
+      throw new Error('never connects')
+    },
+    subs: () => {
+      throw new Error('never subscribes')
+    },
+    pair: async () => {
+      throw new Error('never pairs')
+    },
+    evict: () => {},
+  }
+}
+
 afterEach(() => {
   for (const fixture of live.splice(0)) fixture.dispose()
 })
 
-function makeFixture(options: FakeHostOptions = {}): Fixture {
+function makeFixture(options: FakeHostOptions & { registry?: CherryToolRegistry } = {}): Fixture {
   const dir = mkdtempSync(join(tmpdir(), 'scope-host-'))
   const fake = new FakeToolHost(options)
   const state = new ToolScopeState({ file: join(dir, 'scope.json'), log: () => {} })
+  const registry = options.registry ?? new CherryToolRegistry()
+  fake.root.tools?.include?.(registry)
   const host = createToolScopeHost({
     scope: state,
     names: FAMILY,
-    registerTools: (visibleFor) =>
-      registerAtomically(fake.root, (ctx) => {
-        const disposers = FAMILY.map((name) =>
-          ctx.tools!.register(
-            { name, description: name, execute: async () => undefined },
-            visibleFor === undefined ? undefined : { when: (context) => visibleFor(context.agent) },
-          ),
-        )
-        return () => {
-          for (const dispose of disposers) dispose()
-        }
-      }),
+    registerTools: () => registerCherryTools({}, dummyDeps(), {}, registry),
+    applyToAgents: (agents, visibleFor) => {
+      for (const agent of agents) {
+        if (typeof agent !== 'object' || agent === null) continue
+        registry.set(agent, visibleFor(agent) ? FAMILY : [])
+      }
+    },
     log: () => {},
   })
   const fixture: Fixture = {
@@ -68,10 +95,6 @@ function makeFixture(options: FakeHostOptions = {}): Fixture {
   return fixture
 }
 
-async function settle(): Promise<void> {
-  for (let index = 0; index < 4; index += 1) await new Promise((resolve) => setTimeout(resolve, 0))
-}
-
 describe('mount: capability probe and the injection gate', () => {
   it('① pending: a mount() whose injection has not arrived registers nothing', () => {
     const fixture = makeFixture({ deferInjection: true })
@@ -82,41 +105,41 @@ describe('mount: capability probe and the injection gate', () => {
     unmount()
   })
 
-  it('② unsupported: register and resolve are each a hard gate, and nothing is registered', () => {
-    for (const capability of ['register', 'resolve'] as const) {
-      const fixture = makeFixture({ without: [capability] })
-      const unmount = fixture.mount()
-      const host = fixture.state.host()
-      expect(host.state).toBe('unsupported')
-      expect(host.capable).toBe(false)
-      expect(host.reason).toContain(capability)
-      expect(fixture.fake.registeredNames()).toEqual([])
-      unmount()
-    }
+  it('② unsupported: a host without tools.include is a hard gate, and nothing is registered', () => {
+    const fixture = makeFixture({ without: ['include'] })
+    const unmount = fixture.mount()
+    const host = fixture.state.host()
+    expect(host.state).toBe('unsupported')
+    expect(host.capable).toBe(false)
+    expect(host.reason).toContain('include')
+    expect(fixture.fake.registeredNames()).toEqual([])
+    unmount()
   })
 
-  it('③ ready: the 16 registrations share ONE condition and answer per step', async () => {
+  it('③ ready: the 16 registrations are included, and the per-agent set answers per step', async () => {
     const fixture = makeFixture()
     fixture.fake.setWorkspaces([W1])
     fixture.fake.addAgent({ id: 'agent-a', cwd: '/work/w1' })
     fixture.fake.addAgent({ id: 'agent-b', cwd: '/work/elsewhere' })
     const unmount = fixture.mount()
+    await vi.waitFor(() => expect(fixture.state.judgement('agent-a')).toBeDefined())
     expect(fixture.state.host()).toMatchObject({ state: 'ready', capable: true })
     expect(fixture.fake.registeredNames()).toHaveLength(16)
-    expect(fixture.fake.whenConditions()).toBe(16)
 
     // Default document: selected + no workspace ⇒ nobody.
-    expect(await fixture.fake.resolvedView('agent-a')).toEqual([])
+    expect(fixture.fake.resolvedView('agent-a')).toEqual([])
 
     const saved = fixture.state.save({ mode: 'selected', workspaceIds: ['w1'] }, 0)
     expect(saved.ok).toBe(true)
-    // The next evaluation follows the save: no reinstall round, no restart.
-    expect(await fixture.fake.resolvedView('agent-a')).toEqual(FAMILY)
-    expect(await fixture.fake.resolvedView('agent-b')).toEqual([])
+    // The production save route calls recompute; the registry's per-agent set is
+    // rewritten locally, with no reinstall round or restart.
+    fixture.host.recompute()
+    expect(fixture.fake.resolvedView('agent-a')).toEqual(FAMILY)
+    expect(fixture.fake.resolvedView('agent-b')).toEqual([])
 
     // A fresh agent is answered by the very next step as well.
     fixture.fake.addAgent({ id: 'agent-c', cwd: '/work/w1' })
-    expect(await fixture.fake.resolvedView('agent-c')).toEqual(FAMILY)
+    expect(fixture.fake.resolvedView('agent-c')).toEqual(FAMILY)
     unmount()
   })
 
@@ -141,14 +164,18 @@ describe('mount: capability probe and the injection gate', () => {
     const dir = mkdtempSync(join(tmpdir(), 'scope-host-'))
     const fake = new FakeToolHost()
     const state = new ToolScopeState({ file: join(dir, 'scope.json'), log: () => {} })
+    const registry = new RefusingRegistry()
+    fake.root.tools!.include!(registry)
     const host = createToolScopeHost({
       scope: state,
       names: FAMILY,
-      registerTools: () =>
-        registerAtomically(fake.root, (ctx) => {
-          ctx.tools!.register({ name: 'leaked', description: 'leaked', execute: async () => undefined })
-          throw new Error('host refused the family')
-        }),
+      registerTools: () => registerCherryTools({}, dummyDeps(), {}, registry),
+      applyToAgents: (agents, visibleFor) => {
+        for (const agent of agents) {
+          if (typeof agent !== 'object' || agent === null) continue
+          registry.set(agent, visibleFor(agent) ? FAMILY : [])
+        }
+      },
       log: () => {},
     })
     const unmount = host.mount(fake.root as ScopeHostContext)
@@ -164,13 +191,15 @@ describe('mount: capability probe and the injection gate', () => {
     fixture.fake.setWorkspaces([W1])
     fixture.fake.addAgent({ id: 'agent-a', cwd: '/work/w1' })
     const unmount = fixture.mount()
-    await settle()
+    await vi.waitFor(() => expect(fixture.state.judgement('agent-a')).toBeDefined())
 
     expect(fixture.state.save({ mode: 'global', workspaceIds: [] }, 0).ok).toBe(true)
-    expect(await fixture.fake.resolvedView('agent-a')).toEqual(FAMILY)
+    fixture.host.recompute()
+    expect(fixture.fake.resolvedView('agent-a')).toEqual(FAMILY)
 
     expect(fixture.state.save({ mode: 'selected', workspaceIds: [], }, 1).ok).toBe(true)
-    expect(await fixture.fake.resolvedView('agent-a')).toEqual([])
+    fixture.host.recompute()
+    expect(fixture.fake.resolvedView('agent-a')).toEqual([])
     unmount()
   })
 
@@ -277,5 +306,37 @@ describe('mount: capability probe and the injection gate', () => {
     fixture.fake.deliverInjection(0)
     expect(fixture.fake.registeredNames()).toEqual([])
     expect(fixture.state.host()).toMatchObject({ state: 'pending', capable: false })
+  })
+
+  it('⑮ a 0.4 workspace resolves its main directory without a path', async () => {
+    const fixture = makeFixture({
+      environments: { mainDirectory: (id) => (id === 'env-1' ? '/w/main' : '/w/other') },
+    })
+    fixture.fake.setWorkspaces([
+      { id: 'ws-1', title: 'main', defaultEnvironmentId: 'env-1', sessionIds: [] },
+    ])
+    fixture.fake.addAgent({ id: 'agent-a', cwd: '/w/main' })
+    expect(fixture.state.save({ mode: 'selected', workspaceIds: ['ws-1'] }, 0).ok).toBe(true)
+
+    const unmount = fixture.mount()
+    await vi.waitFor(() => expect(fixture.fake.resolvedView('agent-a')).toEqual(FAMILY))
+    expect(fixture.state.workspaces()).toEqual([
+      { id: 'ws-1', title: 'main', path: '/w/main', sessionIds: [] },
+    ])
+    unmount()
+  })
+
+  it('⑭ a selected document saved before mount is applied after the first judgement round', async () => {
+    const fixture = makeFixture()
+    fixture.fake.setWorkspaces([W1])
+    fixture.fake.addAgent({ id: 'agent-a', cwd: '/work/w1' })
+    expect(fixture.state.save({ mode: 'selected', workspaceIds: ['w1'] }, 0).ok).toBe(true)
+
+    const unmount = fixture.mount()
+    // The synchronous first pass has no path map yet, so it fails closed.
+    expect(fixture.fake.resolvedView('agent-a')).toEqual([])
+    // The committed async round rewrites the set without a save or a host round.
+    await vi.waitFor(() => expect(fixture.fake.resolvedView('agent-a')).toEqual(FAMILY))
+    unmount()
   })
 })

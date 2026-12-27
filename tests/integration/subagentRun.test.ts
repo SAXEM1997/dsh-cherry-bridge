@@ -17,6 +17,7 @@ import type {
 import { failureReason } from '../../src/rpc/jsonRpcClient.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 
 /**
  * Issue #231 — what a delegation's run seam can report, and what it must not.
@@ -40,18 +41,15 @@ import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
  * interaction loop, the timeout, the abort channel — are below.
  */
 
-function makeCtx(): CherryToolsContext & { readonly definitions: CherryToolDefinition[] } {
-  const definitions: CherryToolDefinition[] = []
+function makeCtx(): CherryToolsContext & {
+  readonly definitions: CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
+} {
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -134,7 +132,7 @@ async function makeRig(options: FakeCherryOptions = {}, engine: CherryToolEngine
       throw new Error('the subagent-run suite never evicts')
     },
   }
-  const registered = registerCherryToolsWithEngine(ctx, deps, engine)
+  const registered = registerCherryToolsWithEngine(ctx, deps, engine, undefined, ctx.registry)
   if (registered.engine === undefined) throw new Error('the engine was not built')
   await connect('dev-A').connect()
 

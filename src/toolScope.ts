@@ -27,10 +27,10 @@ import { writeFileAtomicSync } from './atomicFile.js'
  *     single `await`, so the HTTP critical section (§6.3) cannot be interleaved.
  *
  * Ownership: this module owns the scope document, the `degraded` set, the
- * canonical path map and the per-agent judgement cache. The sixteen tools read
- * the answer through ONE step-time predicate ({@link ToolScopeState.visibleForAgent});
- * no layer is installed or released any more (#345). No other module may keep a
- * copy of any of it.
+ * canonical path map and the per-agent judgement cache. The host writes the
+ * answer into the included registry through ONE predicate
+ * ({@link ToolScopeState.visibleForAgent}); no layer is installed or released
+ * any more (#345). No other module may keep a copy of any of it.
  */
 
 /** The only `version` this build reads and writes. */
@@ -121,7 +121,7 @@ export type ResolutionStatus = 'resolved' | 'unresolved' | 'no-cwd' | 'no-match'
  * `visible` is NOT derived from `status`: it is `isVisible(doc, workspaceId)`
  * and nothing else, so under `global` every state is visible (B2) while
  * `selected` fails closed. `reason` names the workspace (title or id) whenever
- * there is one — it travels to the settings page, and the step-time gate reads
+ * there is one — it travels to the settings page, and the per-agent gate reads
  * `visible` alone, never recomputing a judgement (B6).
  */
 export interface AgentJudgement {
@@ -143,14 +143,21 @@ export interface ScopeAgentLike {
  * The workspace registry as this module consumes it.
  *
  * `resolveByPath` follows the REAL contract (§4): it resolves to the registry
- * ENTITY (an object with `id`/`path`), resolves to `undefined` for a directory
- * the host does not own, and REJECTS for a path that is missing. It is never a
- * path-string transformer. An old host has no such method at all — that is the
- * degradation D14 describes.
+ * ENTITY (a workspace; its directory is `path` on 0.3 and the default
+ * environment's main directory on 0.4), resolves to `undefined` for a
+ * directory the host does not own, and REJECTS for a path that is missing. It
+ * is never a path-string transformer. A host without the method has no such
+ * lookup at all — that is the degradation D14 describes.
  */
 export interface WorkspaceRegistryLike {
   list(): unknown
   resolveByPath?(path: string): Promise<unknown | undefined>
+  /**
+   * 0.4: a workspace owns environments; the default environment's main
+   * directory is what the old `Workspace.path` carried. Absent on 0.2/0.3
+   * hosts, where the item still has `path`.
+   */
+  environments?: { mainDirectory(id: string): string }
 }
 
 /**
@@ -210,13 +217,30 @@ export function normalizeWorkspaceId(value: unknown): string {
  * no usable id or path is `undefined` and is dropped by the caller, while
  * `sessionIds` that is not an array degrades to `[]` rather than throwing.
  */
-export function toScopeWorkspace(raw: unknown): ScopeWorkspace | undefined {
+export function toScopeWorkspace(
+  raw: unknown,
+  registry?: WorkspaceRegistryLike,
+): ScopeWorkspace | undefined {
   if (!isRecord(raw)) return undefined
 
   const id = usableText(raw.id)
   if (id === undefined) return undefined
 
-  const path = usableText(raw.path)
+  // 0.4 removed `Workspace.path`; the directory is the default environment's
+  // main directory. `path` stays first so 0.2/0.3 items and the plugin's own
+  // fixtures normalize without a registry.
+  let path = usableText(raw.path)
+  if (path === undefined) {
+    const environmentId = usableText(raw.defaultEnvironmentId)
+    if (environmentId !== undefined && registry?.environments !== undefined) {
+      try {
+        path = usableText(registry.environments.mainDirectory(environmentId))
+      } catch {
+        // A 0.4 host may reject an environment id it no longer knows; a
+        // workspace we cannot locate is dropped like any other unusable item.
+      }
+    }
+  }
   if (path === undefined) return undefined
 
   return {
@@ -231,9 +255,12 @@ export function toScopeWorkspace(raw: unknown): ScopeWorkspace | undefined {
 const SCOPE_VERSION_GUARD = '作用域文档版本与本插件支持的不一致（高于或低于皆同一条守卫）：本插件支持 version 1'
 
 /** The normalized form `setWorkspaces` stores, computed without mutating state. */
-function normalizeWorkspaceList(list: readonly unknown[]): ScopeWorkspace[] {
+function normalizeWorkspaceList(
+  list: readonly unknown[],
+  registry?: WorkspaceRegistryLike,
+): ScopeWorkspace[] {
   return list
-    .map((raw) => toScopeWorkspace(raw))
+    .map((raw) => toScopeWorkspace(raw, registry))
     .filter((workspace): workspace is ScopeWorkspace => workspace !== undefined)
 }
 
@@ -527,7 +554,7 @@ export class ToolScopeState {
    * and the `workspace-list` note is recorded right here, once, and nowhere
    * else.
    */
-  setWorkspaces(list: readonly unknown[] | undefined): void {
+  setWorkspaces(list: readonly unknown[] | undefined, registry?: WorkspaceRegistryLike): void {
     if (list === undefined || list.length === 0) {
       this.#listState = 'unavailable'
       this.#workspaces = []
@@ -546,7 +573,7 @@ export class ToolScopeState {
     // a note outliving its read failure would keep Task 8's save button
     // disabled while `save()` itself would accept the very same PUT.
     this.#clearDegraded('workspace-list')
-    this.#workspaces = normalizeWorkspaceList(list)
+    this.#workspaces = normalizeWorkspaceList(list, registry)
   }
 
   /**
@@ -615,7 +642,7 @@ export class ToolScopeState {
     // synchronously with the read, so `GET /scope` never serves an empty list
     // for the length of the round; only the derived maps/judgements wait for
     // the generation check below.
-    this.setWorkspaces(listed)
+    this.setWorkspaces(listed, registry)
     if (!listAvailable) {
       this.#pathMap = new Map()
       this.#judgements = new Map()
@@ -648,7 +675,7 @@ export class ToolScopeState {
         // Key = the ENTITY's path (realpath semantics: both sides of a symlink
         // converge here), value = that entity's workspaceId. `undefined` means
         // the host owns no such directory, so there is no key to record.
-        const resolved = entity === undefined ? undefined : toScopeWorkspace(entity)
+        const resolved = entity === undefined ? undefined : toScopeWorkspace(entity, registry)
         if (resolved === undefined) continue
         // A duplicate path silently overwrites: the map is last-wins per key.
         pathMap.set(resolved.path, resolved.id)
@@ -713,49 +740,33 @@ export class ToolScopeState {
   }
 
   /**
-   * "May this agent's step be offered the scope-governed tools at all?" — the
-   * one predicate the delegation tool is registered with
-   * (`ctx.tools.register(definition, { when })`), read at STEP time.
+   * "May this agent be offered the scope-governed tools at all?" — the
+   * id-only view of the judgement, kept for callers that hold no Agent object.
    *
    * It is a COMPOSITION of the two things this class already owns, never a
    * second judgement: {@link isVisible} over the current document and the
-   * agent's own `workspaceId`. A cache miss passes `undefined` straight through,
-   * which is the documented fail-closed reading — `global` answers `true` for
-   * any id including that one, `selected` answers `false`. That fallback is the
-   * whole reason this is a method instead of `judgement()?.visible`: an agent
+   * agent's own `workspaceId`. A cache miss passes `undefined` straight
+   * through, which is the documented fail-closed reading — `global` answers
+   * `true` for any id including that one, `selected` answers `false`. An agent
    * the cache has never seen is exactly the window before the first judgement
-   * lands, and that step must fail closed rather than throw.
+   * lands, and it must fail closed rather than throw.
    *
-   * LATE-BOUND BY CONSTRUCTION: the caller captures the closure once, at
-   * assembly, and the host calls it per step. Nothing here is cached, so a
-   * config save or a `rebuild()` changes the answer for the very next step.
-   *
-   * ONE DELIBERATE DIVERGENCE from the sixteen tools' condition, which
-   * composes `judgement(agent.id) ?? resolveNow(agent)`: this reads the
-   * GENERATION ONLY.
-   * So a brand-new agent in a permitted workspace answers `false` until the
-   * async round that judges it lands — the other sixteen tools are offered on
-   * its first step and this one is not. It self-heals on the next round, and it
-   * fails on the STRICTER side, which is the only direction this is allowed to
-   * diverge in: `when` is consulted inside step preparation, where an
-   * unresolved agent must not be read as permission. Adding `resolveNow` here
-   * would close the gap and would also need the agent's `cwd` at this seam;
-   * it was left out so the two gates differ by being conservative, not by
-   * disagreeing about a judged agent.
+   * LATE-BOUND BY CONSTRUCTION: nothing here is cached beyond the generation,
+   * so a config save or a `rebuild()` changes the answer immediately.
    */
   visibleFor(agentId: string): boolean {
     return isVisible(this.doc(), this.judgement(agentId)?.workspaceId)
   }
 
   /**
-   * The same question answered with the AGENT in hand (#343) — the predicate the
-   * sixteen tools are registered with when the host supports step-time `when`.
+   * The same question answered with the AGENT in hand (#343) — the predicate
+   * the scope host hands to the included registry's per-agent `set`.
    *
-   * It composes the cached judgement with {@link resolveNow}: `when` HAS the
-   * agent (and therefore its `cwd`), so a brand-new agent is judged on its first
-   * step instead of waiting for the async generation. A genuinely unresolved
-   * `cwd` (only realpath can decide) still answers fail-closed until the next
-   * rebuild lands, which is the documented conservative direction.
+   * It composes the cached judgement with {@link resolveNow}: the Agent carries
+   * its `cwd`, so a brand-new agent is judged on its first evaluation instead
+   * of waiting for the async generation. A genuinely unresolved `cwd` (only
+   * realpath can decide) still answers fail-closed until the next rebuild
+   * lands, which is the documented conservative direction.
    */
   visibleForAgent(agent: ScopeAgentLike): boolean {
     return isVisible(this.doc(), (this.judgement(agent.id) ?? this.resolveNow(agent))?.workspaceId)
@@ -1057,7 +1068,7 @@ export class ToolScopeState {
     // A successful resolution is looked up on the canonical map — the one path
     // comparison in this module. An entity outside it is `no-match`, not a hit
     // on the entity's own id.
-    const resolved = toScopeWorkspace(entity)
+    const resolved = toScopeWorkspace(entity, round.registry)
     const hit =
       resolved === undefined
         ? undefined

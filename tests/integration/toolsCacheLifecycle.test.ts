@@ -9,6 +9,7 @@ import type { DeviceState } from '../../src/connection.js'
 import { SessionSubscriptions } from '../../src/subscriptions.js'
 import { registerCherryToolsWithEngine } from '../../src/tools.js'
 import type { CherryToolDefinition, CherryToolsContext, CherryToolsDeps } from '../../src/tools.js'
+import { CherryToolRegistry } from '../../src/toolRegistry.js'
 import { FakeCherry } from '../loopback/fakeCherry.js'
 import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
 
@@ -29,21 +30,16 @@ import type { FakeCherryOptions } from '../loopback/fakeCherry.js'
  */
 
 interface FakeCtx extends CherryToolsContext {
-  readonly definitions: CherryToolDefinition[]
+  readonly definitions: readonly CherryToolDefinition[]
+  readonly registry: CherryToolRegistry
 }
 
 function makeCtx(): FakeCtx {
-  const definitions: CherryToolDefinition[] = []
+  const registry = new CherryToolRegistry()
   return {
-    definitions,
-    tools: {
-      register(definition) {
-        definitions.push(definition)
-        return () => {
-          const index = definitions.indexOf(definition)
-          if (index >= 0) definitions.splice(index, 1)
-        }
-      },
+    registry,
+    get definitions() {
+      return [...registry.getAll()]
     },
   }
 }
@@ -229,7 +225,13 @@ async function makeRig(
       await connection?.close()
     },
   }
-  const { engine } = registerCherryToolsWithEngine(ctx, deps, engineOptions)
+  const { engine } = registerCherryToolsWithEngine(
+    ctx,
+    deps,
+    engineOptions,
+    undefined,
+    ctx.registry,
+  )
   if (engine === undefined) throw new Error('the engine was not built')
   await connect('dev-A').connect()
 
