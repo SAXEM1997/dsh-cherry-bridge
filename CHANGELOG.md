@@ -25,6 +25,20 @@ optional `relay` on `connection.endpoints` — so a 0.10.0 client still speaks t
 2.2.8 desktop. Sections written before this convention do not carry the line;
 both READMEs state the same range for readers who never open this file.
 
+## v0.7.2 (2026-12-27)
+
+**中文**
+
+0.7.2 适配 DSH 0.4.0-rc.1：版本范围覆盖 0.3.0-rc.1 与 0.4.0-rc.1 两条线；工作区改用 0.4 的 main directory，subagent 激活规格展平并处理 0.4 的 agent 事件负载，移除 0.2.x 的 `when`/`resolve` 接缝。Cherry Studio 桌面端兼容范围不变。真实 0.4.0-rc.1 宿主已实机验证插件加载、工作区列表、scope 保存与按 Agent 的工具集合；`cherry_subagent` 的端到端委派仍未验证（没有已配对的 Cherry Studio 桌面）。
+
+- #467 适配 DSH 0.4.0-rc.1：16 个 `cherry_*` 工具与 `cherry_subagent` 改走同一个 `ctx.tools.include` registry；工作区读取 `environments.mainDirectory(defaultEnvironmentId)`；`SubagentActivationSpec` 展平，处理 `agent/created` 与 `agent-preset/selected` 的真实负载；移除 0.2.x 的 `when`/`resolve` 接缝，`engines.dsh` 改为 `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`。
+
+**English**
+
+0.7.2 adapts the plugin to DSH 0.4.0-rc.1: the engine range covers both 0.3.0-rc.1 and 0.4.0-rc.1; workspaces resolve through 0.4's main directory, the subagent activation spec is flat and the 0.4 agent event payloads are handled, and the 0.2.x `when`/`resolve` seam is removed. The Cherry Studio desktop compatibility range is unchanged. A real 0.4.0-rc.1 host has been exercised for plugin loading, the workspace list, scope saves and per-Agent tool sets; end-to-end `cherry_subagent` delegation remains unverified (no paired Cherry Studio desktop).
+
+- #467 adapt to DSH 0.4.0-rc.1: the sixteen `cherry_*` tools and `cherry_subagent` use one `ctx.tools.include` registry; workspaces read `environments.mainDirectory(defaultEnvironmentId)`; `SubagentActivationSpec` is flat and the real `agent/created` / `agent-preset/selected` payloads are handled; the 0.2.x `when`/`resolve` seam is removed and `engines.dsh` becomes `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`.
+
 ## v0.7.1 (2026-12-12)
 
 **中文**
