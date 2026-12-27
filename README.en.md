@@ -306,7 +306,7 @@ The 16 tools and the experimental `cherry_subagent` register into the same per-A
 - **`Global`**: visible everywhere; the ticks play no part.
 - **Saves take effect immediately**: a save rewrites each live Agent's tool set, effective from the **next model step** — no restart, no new session.
 - **Scope governs tools only**: the settings page and `/cherry-remote/api` are never scope-gated, so an excluded workspace can rescue itself.
-- **No pretending**: on `pending` / `unsupported` host capability the panel says so and both the sixteen and `cherry_subagent` stay **unregistered** (fail-closed). `cherry_subagent` is not an exception — it follows the same scope judgement.
+- **No pretending**: on `pending` / `unsupported` host capability the panel says so. Under `unsupported` neither the sixteen nor `cherry_subagent` is registered; under `pending` the sixteen are not registered yet, and `cherry_subagent` may already enter the registry when `tools.include` exists, but it has no per-Agent set and stays invisible to the model. `cherry_subagent` is not an exception — it follows the same scope judgement.
 
 For development run `npm run dev:ui` — a DSH host must already be running at
 `http://127.0.0.1:23023`; override with

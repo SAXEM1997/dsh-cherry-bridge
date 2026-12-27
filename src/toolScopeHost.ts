@@ -137,7 +137,7 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
   }
 
   function UNSUPPORTED_REASON(missing: string): string {
-    return `宿主缺 ${missing}，无法做到“注册即可隐藏” ⇒ scope 子系统不注册任何工具（fail-closed），这 ${names.length} 个受治理的名字装不上按 Agent 的可见性集合；实验性委托工具由子智能体子系统注册，其可见性由同一个 registry 的 set 决定`
+    return `宿主缺 ${missing}，无法做到“注册即可隐藏” ⇒ scope 子系统不注册任何工具（fail-closed），这 ${names.length} 个受治理的名字装不上按 Agent 的可见性集合；实验性委托工具同样拿不到这个 registry，也不会注册`
   }
 
   // -------------------------------------------------------------------------

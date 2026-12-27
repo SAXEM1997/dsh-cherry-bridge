@@ -767,9 +767,8 @@ pins the selector clause in every tool schema — 15 of the 16 tools take a
 
 ### Scope: hiding, not refusing
 
-- The 16 tools are decided **per workspace**; the default is `selected` + an
-  empty list, so **nobody** has them (fail-closed: a corrupt/invalid/unreadable
-  document lands on the stricter side).
+- The 16 tools are decided **per Agent**; the default is `selected` + `[]`, so
+  **nobody** has them (fail-closed: a bad document lands on the stricter side).
 - **One host seam, one judgement.** The family is registered into ONE
   `CherryToolRegistry` (the structural `AgentToolRegistry`) included in
   `ctx.tools`; `set(agent, names)` runs at mount for `agents.list()`, on
@@ -794,8 +793,8 @@ pins the selector clause in every tool schema — 15 of the 16 tools take a
 - Scope governs **tools only**; the settings page and `/cherry-remote/api` are
   never scope-gated.
 - Capability missing is never papered over: `pending` is a neutral wait,
-  `unsupported` is a read-only warning with the real cause and save disabled;
-  under both nothing is registered.
+  `unsupported` is a read-only warning with the real cause and save disabled.
+  `unsupported` registers nothing; `pending` has no per-Agent set.
 - The scope document lives at `<dataDir>/scope.json` (0600, atomic, monotonic
   `revision`), **not** in profile YAML. A document that fails to parse or has
   invalid fields is rebuilt on the stricter side with `revision` reset to 0,

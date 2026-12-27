@@ -237,7 +237,7 @@ subagent:
 - **`全局`**：所有工作区都可见，面板勾选不参与判定。
 - **保存即时生效**：保存后重写每个在线 Agent 的工具集合，**下一次模型步骤**生效，无需重启或新建会话。
 - **范围只管工具**：设置页与 `/cherry-remote/api` 不受范围影响，被排除的工作区也能自救。
-- **不假装**：宿主能力 `pending` / `unsupported` 时面板如实说明，16 个工具与 `cherry_subagent` 都**不注册**（fail-closed）。`cherry_subagent` 不是例外——它和其余工具受同一份 scope 判定。
+- **不假装**：宿主能力 `pending` / `unsupported` 时面板如实说明。`unsupported` 下 16 个工具与 `cherry_subagent` 都**不注册**；`pending` 下 16 个尚未注册，`cherry_subagent` 若 `tools.include` 已在，可能先进入 registry，但没有按 Agent 的集合，模型仍看不到它。`cherry_subagent` 不是例外——它和其余工具受同一份 scope 判定。
 
 开发时可单独跑 `npm run dev:ui`，前提是宿主已在 `http://127.0.0.1:23023` 运行；
 `CHERRY_DEV_HOST=http://127.0.0.1:<port>` 可改端口。作用域文档在 `<dataDir>/scope.json`
