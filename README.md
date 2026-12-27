@@ -36,7 +36,7 @@ flowchart TB
 
 ## 安装
 
-> **DSH 版本需求**：`>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`（由 `package.json` 的 `engines.dsh` 声明；不满足时 bundle 被跳过、设置页里该插件的行被禁用，确需在区间外使用可用 `dsh plugin allow-version` 精确豁免）。0.3.0-rc.1 起工具注册改用 `ctx.tools.include` 的 registry；0.4.0-rc.1 的工作区主目录（`Workspace.path` 已移除）、扁平的 `SubagentActivationSpec` 与 `agent/created` / `agent-preset/selected` 事件载荷均已适配，16 个 `cherry_*` 工具与 scope 可用。0.2.x 的 `when`/`resolve` 路径已移除，最低支持版本因此提高到 0.3.0-rc.1。真实 0.4.0-rc.1 桌面的设置页、scope 与 subagent 运行尚未实机验证——未验证前不要把 0.4.0 当成完整支持。区间因 `includePrerelease` 语义也包含 **0.3.0-rc.\*** 与 **0.4.0-rc.\*** 及后续 0.4.0；**0.4.0-alpha.\*** 不在区间内，未验证的 alpha 版本即使通过版本门也按不支持对待。
+> **DSH 版本需求**：`>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`（由 `package.json` 的 `engines.dsh` 声明；不满足时 bundle 被跳过、设置页里该插件的行被禁用，确需在区间外使用可用 `dsh plugin allow-version` 精确豁免）。0.3.0-rc.1 起工具注册改用 `ctx.tools.include` 的 registry；0.4.0-rc.1 的工作区主目录（`Workspace.path` 已移除）、扁平的 `SubagentActivationSpec` 与 `agent/created` / `agent-preset/selected` 事件载荷均已适配，16 个 `cherry_*` 工具与 scope 可用。0.2.x 的 `when`/`resolve` 路径已移除，最低支持版本因此提高到 0.3.0-rc.1。0.4.0-rc.1 宿主已实机验证：插件加载、工作区列表、scope 保存与既有/新建 Agent 的工具集合切换；`cherry_subagent` 的端到端委派与设置页目视检查尚未完成（前者需要已配对的 Cherry Studio 桌面）。0.3.0-rc.5 的同一注册 seam 未在本轮重新实机验证，版本范围与旧 `path` 回退仍保留。区间因 `includePrerelease` 语义也包含 **0.3.0-rc.\*** 与 **0.4.0-rc.\*** 及后续 0.4.0；**0.4.0-alpha.\*** 不在区间内，未验证的 alpha 版本即使通过版本门也按不支持对待。
 >
 > **Cherry Studio 兼容范围**：桌面端 **2.1.4 – 2.2.8 已核对**（2.2.2 与 2.2.5 各跑过真机冒烟；2.2.7/2.2.8 的真机直连 hello 与 `connection.endpoints` 于 2026-12-11 复测）——`v3` 自定义地址二维码需 **2.1.8+**，2.1.4–2.1.7 的 `v2` 二维码同样可用；2.2.7 起，桌面端在**连接方式选为中继**时发 `v4` 二维码（`endpoints` 为空 + `relay`），本插件**可以经中继配对与连接**：直连候选全部失败后才走中继（每轮只试一次；若中继拒绝 401/403，本连接不再重试，设备卡片会以 `relayProblem` 说明原因），中继地址存进设备记录并在每次握手时刷新；**官方中继入口需要 Cherry Cloud 访问许可**，本插件无法出示，会返回 `relay-grant-required` 并提示改用**自建中继**（桌面端可把连接方式配成自定义中继地址）或官方 App；同一桌面仍可用局域网/VPN 路径生成 `v2`/`v3` 二维码。2.1.9/2.1.10 与 2.1.8 在 remote-access 面上只差桌面端发送链的一处健壮性修复（PR #22593，不影响客户端）。2.2.5 起桌面端内置协议包换成 `0.10.0` / `0.2.8`，相对 `0.8.0` 只新增 `agent.models.list`、`agent.sessions.create` 的可选 `model` 与一个 hello 能力位，线路版本仍是 `[1]`；冒烟已证实「建会话 → 发送（含附件上传）→ 等待 → 读取（含读图）」照旧。区间外未经验证：握手只协商协议版本 `[1]`，不兼容时会以 `unreachable` 明确失败，不会静默出错。协议包钉在 `0.13.0` / `0.3.0`（2026-12-11 起；为接受 2.2.7 的 v4 中继二维码，线路版本仍是 `[1]`，0.10.0 客户端对 2.2.8 仍可直接对话）：transport `0.2.6` 只改许可证头、`0.2.8` 只改 `LICENSE` 与 `package.json`（JS 逐字节相同），`0.10.0` 相对 `0.8.0` 只增 `agent.models.list`、`sessions.create` 的可选 `model` 与一个 hello 位（`0.8.0` 相对 `0.7.0` 只新增 `agent.tasks.*`），所以 2.1.10 的 `0.7.0` / `0.2.5`、2.2.2 的 `0.8.0` / `0.2.6` 与 2.2.5 的 `0.10.0` / `0.2.8` 与我方使用的线路完全相同。
 
@@ -230,19 +230,14 @@ subagent:
 启用范围面板，以及经
 `/cherry-remote/api/events` SSE 推送的实时状态。
 
-16 个工具**按工作区**决定是否出现，机制是**隐藏而非拒绝**（不在范围的会话里不进工具表，省上下文）。
-第 17 个 `cherry_subagent` 的存在条件更严：实验开关打开、配置可用、宿主提供了子智能体服务，
-**且该服务能承载这个工具**——缺 `startActivation`，或在装了启用范围门时缺 `tools.resolve`，
-都按 fail-closed 不注册，状态里会写明是哪一个（`ready-without-tool` 的 `problem`）。
+16 个工具与实验性的 `cherry_subagent` 都注册进同一个按 Agent 的工具 registry，是否可见由 scope 决定：不在范围的 Agent 的工具集合里没有它们（隐藏而非拒绝，省上下文）。机制是宿主 0.3.0 的 `ctx.tools.include`；scope 用 `registry.set(agent, names)` 写每个 Agent 的可见集合。`cherry_subagent` 还要求实验开关打开、配置可用、宿主提供子智能体服务，并且该服务有 `startActivation`；缺这些时按 fail-closed 不注册，状态里写明原因（`ready-without-tool` 的 `problem`）。宿主没有 `tools.include` 时，scope 本身是 `unsupported`，`cherry_subagent` 也不会注册（`no-tools-service`）。
 
 - **默认谁都没有**：作用域文档不存在、损坏或读不出来，都按 `selected` + 空列表处理（fail-closed）。
 - **`仅选定工作区`**：只有勾选的工作区里的会话才可能出现这些工具；没有工作区的会话始终没有。
 - **`全局`**：所有工作区都可见，面板勾选不参与判定。
-- **保存即时生效**：下一次模型步骤的步骤级判定直接读新文档，**下一轮**即生效，无需重启或新建会话。
+- **保存即时生效**：保存后重写每个在线 Agent 的工具集合，**下一次模型步骤**生效，无需重启或新建会话。
 - **范围只管工具**：设置页与 `/cherry-remote/api` 不受范围影响，被排除的工作区也能自救。
-- **不假装**：宿主能力 `pending` / `unsupported` 时面板如实说明，这 16 个工具都**不注册**（fail-closed）。
-  第 17 个 `cherry_subagent` 是唯一例外——它由子智能体子系统按自己的开关注册，所以不会因为 scope
-  降级而消失；但它带一个**每步判定**的可见性条件，因此也不会因为降级就变成对所有工作区可见。
+- **不假装**：宿主能力 `pending` / `unsupported` 时面板如实说明，16 个工具与 `cherry_subagent` 都**不注册**（fail-closed）。`cherry_subagent` 不是例外——它和其余工具受同一份 scope 判定。
 
 开发时可单独跑 `npm run dev:ui`，前提是宿主已在 `http://127.0.0.1:23023` 运行；
 `CHERRY_DEV_HOST=http://127.0.0.1:<port>` 可改端口。作用域文档在 `<dataDir>/scope.json`

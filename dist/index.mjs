@@ -8687,11 +8687,11 @@ const CHERRY_TOOL_NAMES = [
 * switch is on — so folding it into the first list would make that bidirectional
 * assertion describe a registration that never happens.
 *
-* Scope governs **by name**, not by ownership: every family tool carries the
-* step-time condition, and a tool registered elsewhere in the assembly carries
-* its own over the same judgement — so it is still governed here. That is why
-* the delegation tool defaults to `cherry_subagent`: an operator who excludes a
-* workspace from the bridge is not offered a way around it by the experiment.
+* Scope governs **by name**, not by ownership: the family tools and the
+* delegation tool are all in the same included registry, and the scope host's
+* per-agent `set` uses this list for both. That is why the delegation tool
+* defaults to `cherry_subagent`: an operator who excludes a workspace from the
+* bridge is not offered a way around it by the experiment.
 *
 * A FUNCTION rather than a constant because `subagent.toolName` is configurable
 * (SUB-04): the assembly builds this list from the name the config resolved, so
@@ -14555,6 +14555,7 @@ function createSubagentHost(parts) {
 			*/
 			const registerTool = (service) => {
 				const registry = parts.registry;
+				if (registry === void 0) return { problem: { code: "no-tools-service" } };
 				const startActivation = service.startActivation;
 				if (typeof startActivation !== "function") return { problem: { code: "no-start-activation" } };
 				const definition = createCherrySubagentTool({
@@ -14771,7 +14772,7 @@ function createToolScopeHost(deps) {
 	* only realpath can match; the synchronous predicate reads
 	* `judgement ?? resolveNow(agent)` and fails closed until that round lands.
 	*/
-	function setupWhen(agentCtx, mountId) {
+	function setupScope(agentCtx, mountId) {
 		if (!staticCapable || mountId !== mountGeneration) return () => {};
 		if (current !== void 0 && !current.tornDown) return () => {};
 		scope.setHost({
@@ -14795,7 +14796,7 @@ function createToolScopeHost(deps) {
 			try {
 				return scope.visibleForAgent(agent);
 			} catch (error) {
-				log("[cherry-remote] 步骤级作用域判定抛错；本步按不可见处理", error);
+				log("[cherry-remote] 作用域判定抛错；该 Agent 按不可见处理", error);
 				return false;
 			}
 		};
@@ -14904,7 +14905,7 @@ function createToolScopeHost(deps) {
 					if (mountId !== mountGeneration) return;
 					agentCtx.effect?.(() => {
 						if (mountId !== mountGeneration) return () => {};
-						return setupWhen(agentCtx, mountId);
+						return setupScope(agentCtx, mountId);
 					}, EFFECT_LABEL);
 				});
 			} catch (error) {
@@ -17144,7 +17145,7 @@ function apply(ctx, config = {}) {
 	state.disposers.push(host.mount(ctx));
 	const subagents = createSubagentHost({
 		resolution: subagentResolution,
-		registry,
+		registry: include === void 0 ? void 0 : registry,
 		run: (input) => {
 			if (subagentResolution.kind !== "ready") throw new Error("cherry subagent: the subsystem is not configured");
 			const resolved = subagentResolution.config;

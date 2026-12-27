@@ -1,5 +1,5 @@
 /**
- * A fake `@deepseek-ai/dsh-tools` HOST for the step-time scope path (#343/#345).
+ * A fake `@deepseek-ai/dsh-tools` HOST for the per-agent scope path (#343/#345).
  *
  * It models the 0.3.0 facts the scope subsystem relies on: a `tools` face with
  * `include`, an injected ctx with `agents` (`list`/`get`), `workspaceRegistry`
@@ -20,13 +20,18 @@ export interface FakeHostOptions {
   injectThrows?: boolean
   /** Capabilities to REMOVE from the plugin root's `tools` face. */
   without?: readonly FakeCapability[]
+  /** The 0.4 workspace registry's `environments.mainDirectory` lookup. */
+  environments?: { mainDirectory(id: string): string }
 }
 
 /** One workspace registry entry, in the shape `list()` returns. */
 export interface FakeWorkspace {
   id: string
   title?: string
-  path: string
+  /** Present through DSH 0.3; removed in 0.4 (use `defaultEnvironmentId`). */
+  path?: string
+  /** The 0.4 shape: the environment whose main directory is the workspace root. */
+  defaultEnvironmentId?: string
   sessionIds?: readonly string[]
 }
 
@@ -97,7 +102,7 @@ export class FakeToolHost {
     return this.injectKeyCalls[this.injectKeyCalls.length - 1] ?? []
   }
 
-  /** The step-time view: the names the registry holds for this agent. */
+  /** The per-agent view: the names the registry holds for this agent. */
   resolvedView(agentId: string): string[] {
     const record = this.#live.get(agentId) ?? { id: agentId, session: { header: {} } }
     return this.#registry?.getAll(record).map((definition) => definition.name) ?? []
@@ -160,16 +165,38 @@ export class FakeToolHost {
 
   #injectedContext(): {
     agents: { list(): unknown; get(id: string): unknown }
-    workspaceRegistry: { list(): unknown; resolveByPath(path: string): Promise<unknown | undefined> }
+    workspaceRegistry: {
+      list(): unknown
+      resolveByPath(path: string): Promise<unknown | undefined>
+      environments?: { mainDirectory(id: string): string }
+    }
     effect(cb: () => () => void): unknown
     on(event: string, callback: (payload: unknown, second?: unknown) => void): () => void
   } {
     return {
       agents: { list: () => [...this.#live.values()], get: (id) => this.#live.get(id) },
       workspaceRegistry: {
-        list: () => this.#workspaces.map(({ id, title, path }) => ({ id, title, path })),
-        resolveByPath: async (path: string) =>
-          this.#workspaces.find((workspace) => workspace.path === path),
+        list: () =>
+          this.#workspaces.map(({ id, title, path, defaultEnvironmentId }) => ({
+            id,
+            title,
+            path,
+            defaultEnvironmentId,
+          })),
+        resolveByPath: async (path: string) => {
+          const direct = this.#workspaces.find((workspace) => workspace.path === path)
+          if (direct !== undefined) return direct
+          const environments = this.#options.environments
+          if (environments === undefined) return undefined
+          return this.#workspaces.find(
+            (workspace) =>
+              workspace.defaultEnvironmentId !== undefined &&
+              environments.mainDirectory(workspace.defaultEnvironmentId) === path,
+          )
+        },
+        ...(this.#options.environments === undefined
+          ? {}
+          : { environments: this.#options.environments }),
       },
       effect: this.root.effect!,
       on: (event, callback) => this.#on(event, callback),

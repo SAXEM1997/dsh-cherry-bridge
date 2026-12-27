@@ -139,7 +139,7 @@ type ToolContentBlock = {
  * The execution context the host hands a tool body.
  *
  * A transcription of the two fields this plugin reads out of the host's
- * `ToolRunContext` (`@deepseek-ai/dsh-tools@0.2.2-rc.1`, `contracts.d.ts:231` →
+ * `ToolRunContext` (`@deepseek-ai/dsh-tools@0.4.0-rc.1`, `contracts.d.ts:234` →
  * `ToolExecutionInput`): `agent` is OPTIONAL there because a call can arrive
  * without a delegating agent (a nested/PTC dispatch, a headless run), and
  * `signal` is the caller's required cancellation.

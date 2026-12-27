@@ -53,7 +53,7 @@ afterEach(() => {
 // Fixtures
 // ---------------------------------------------------------------------------
 
-const READY_REASON = '宿主支持步骤级 when（tools.resolve）；按每个模型步骤判定可见性'
+const READY_REASON = '宿主支持按 Agent 的工具可见性（0.3.0 的 tools.include）'
 
 const WS_ALPHA: ScopeWorkspace = { id: 'ws-1', title: '项目甲', path: '/srv/alpha' }
 const WS_BETA: ScopeWorkspace = { id: 'ws-2', title: '项目乙', path: '/srv/beta' }

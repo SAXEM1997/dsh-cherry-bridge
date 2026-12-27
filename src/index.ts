@@ -1231,8 +1231,10 @@ export function apply(ctx: CherryBridgeContext, config: CherryBridgeConfig = {})
     // The 0.3.0 registry: the delegation tool is registered there too, so ONE
     // included registry carries both the sixteen and the experiment. Its
     // per-agent visibility is written by the scope host's `set`, which already
-    // names this tool in `cherryScopeToolNames`.
-    registry,
+    // names this tool in `cherryScopeToolNames`. Without `tools.include` the
+    // registry is never exposed, so the subagent host must report the missing
+    // capability instead of claiming a registration the model cannot see.
+    registry: include === undefined ? undefined : registry,
     // The delegation runs on THIS apply's engine, so the provider and the tools
     // share one pool, one subscription set and one set of caches.
     run: (input) => {

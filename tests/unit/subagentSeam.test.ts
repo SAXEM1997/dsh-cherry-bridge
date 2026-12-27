@@ -30,7 +30,7 @@ import type {
  *
  * So every claim the transcription makes about the host is pinned by a test in
  * this file, against the 0.3.0+ / 0.4.0-rc.1 provider contract
- * (`lib/types/types.d.ts`; the structured-output fields were removed in 0.3.0).
+ * (`lib/types/types.d.ts`; the structured-output fields were removed in 0.4.0-rc.1).
  *
  * WHAT THIS DOES NOT PIN: nothing here re-reads the host at test time. A future
  * host that changes `settleRunResult`'s precedence, or adds a fifth capability,

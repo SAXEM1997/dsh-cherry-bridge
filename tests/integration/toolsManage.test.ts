@@ -809,7 +809,7 @@ describe('③ plugin assembly (index.ts apply): full M3 wiring', () => {
       expect(body.host.capable).toBe(true)
       expect(body.host.reason).toContain('include')
       // Every one of the sixteen is included in the registry; the per-agent
-      // set is the step-time gate (③ah / toolScopeHost.test ③ cover it).
+      // set is the per-agent gate (③ah / toolScopeHost.test ③ cover it).
       expect(ctx.tools.definitions).toHaveLength(16)
       expect([...ctx.tools.definitions.map((definition) => definition.name)].sort()).toEqual(
         [...CHERRY_TOOL_NAMES].sort(),

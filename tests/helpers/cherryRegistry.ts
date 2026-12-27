@@ -5,9 +5,9 @@
  * (`toolSchemas.test.ts` the literal schemas, `toolParameterSubset.test.ts` the
  * enforced parameter subset, `toolDeviceDocSync.test.ts` the `device`
  * descriptions). Each of them needs the same thing: call the real
- * `registerCherryTools` with a `ctx.tools.register` that collects instead of
- * installing, so every assertion reads the PRODUCTION declaration rather than a
- * test-local copy of it.
+ * `registerCherryTools` into a collecting `CherryToolRegistry` instead of
+ * installing into a host, so every assertion reads the PRODUCTION declaration
+ * rather than a test-local copy of it.
  *
  * They used to carry three copies of that rig (issue #228, found as Duplicated
  * Code by #219's standards review). The copies differed only in the text of the

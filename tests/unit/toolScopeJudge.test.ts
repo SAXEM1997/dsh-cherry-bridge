@@ -837,7 +837,7 @@ describe('⑪ one bad item does not affect the others or any judgement (R9)', ()
 })
 
 /**
- * ⑫ — `visibleFor`, the STEP-TIME visibility predicate the experimental
+ * ⑫ — `visibleFor`, the per-agent visibility predicate the experimental
  * delegation tool is registered with (`ctx.tools.register(definition, { when })`).
  *
  * It is a COMPOSITION, never a second judgement: `isVisible(doc, judgement.workspaceId)`
@@ -852,7 +852,7 @@ describe('⑪ one bad item does not affect the others or any judgement (R9)', ()
  * subsystem, so without this predicate it would stay visible in every workspace
  * — including the ones the operator excluded.
  */
-describe('⑫ the step-time visibility predicate is late-bound and per agent', () => {
+describe('⑫ the per-agent visibility predicate is late-bound and per agent', () => {
   it('⑫a `global` keeps an agent with NO judgement visible — the fallback is not fail-closed there', () => {
     const { state } = makeState({ mode: 'global', workspaceIds: [] })
     // No rebuild at all: the cache is empty, which is every agent's state on a

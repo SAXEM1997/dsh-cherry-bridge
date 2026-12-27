@@ -121,7 +121,7 @@ export type ResolutionStatus = 'resolved' | 'unresolved' | 'no-cwd' | 'no-match'
  * `visible` is NOT derived from `status`: it is `isVisible(doc, workspaceId)`
  * and nothing else, so under `global` every state is visible (B2) while
  * `selected` fails closed. `reason` names the workspace (title or id) whenever
- * there is one — it travels to the settings page, and the step-time gate reads
+ * there is one — it travels to the settings page, and the per-agent gate reads
  * `visible` alone, never recomputing a judgement (B6).
  */
 export interface AgentJudgement {

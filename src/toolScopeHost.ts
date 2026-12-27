@@ -15,8 +15,8 @@
  *     `>=0.3.0-rc.1`; the 0.2.x `when`/`resolve` path is no longer carried.
  *
  * State ownership stays with {@link ToolScopeState}: this module keeps no copy
- * of the document or the judgement generation; the shared condition reads them
- * through `visibleForAgent`.
+ * of the document or the judgement generation; the per-agent predicate reads
+ * them through `visibleForAgent`.
  */
 import type {
   ScopeAgentLike,
@@ -227,7 +227,7 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
    * only realpath can match; the synchronous predicate reads
    * `judgement ?? resolveNow(agent)` and fails closed until that round lands.
    */
-  function setupWhen(agentCtx: ScopeInjectedContext, mountId: number): () => void {
+  function setupScope(agentCtx: ScopeInjectedContext, mountId: number): () => void {
     // A late arrival on an unsupported host must not promote it: the static
     // failure was decided at mount time and wins (B7①). A callback from an
     // older mount must not take `current` either.
@@ -255,9 +255,9 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
       try {
         return scope.visibleForAgent(agent)
       } catch (error) {
-        // A throwing condition fails step PREPARATION (`TOOL_ACTIVATION_FAILED`),
-        // so one bad judgement must never take a turn down (#343).
-        log('[cherry-remote] 步骤级作用域判定抛错；本步按不可见处理', error)
+        // A throwing judgement must not take down the scope round: fail closed
+        // for this agent, as the predicate contract promises (#343).
+        log('[cherry-remote] 作用域判定抛错；该 Agent 按不可见处理', error)
         return false
       }
     }
@@ -397,7 +397,7 @@ export function createToolScopeHost(deps: ScopeHostDeps): ToolScopeHost {
           // only release path this subsystem owns.
           agentCtx.effect?.(() => {
             if (mountId !== mountGeneration) return () => {}
-            return setupWhen(agentCtx, mountId)
+            return setupScope(agentCtx, mountId)
           }, EFFECT_LABEL)
         })
       } catch (error) {

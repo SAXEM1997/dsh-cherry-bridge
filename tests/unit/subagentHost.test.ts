@@ -570,6 +570,29 @@ describe('the model-facing tool is registered beside the provider (SUB-04/06)', 
     })
   })
 
+  it('⑤m a host with no included registry gets the provider but not the tool', () => {
+    // A host without `tools.include` cannot expose any per-Agent set. The
+    // provider is still useful to the host's own subagent tool, but claiming a
+    // `cherry_subagent` registration would promise the model a tool the host
+    // never shows.
+    const service = fakeService()
+    const host = createSubagentHost({
+      resolution: resolveSubagentConfig(READY_CONFIG),
+      run: RUN,
+    })
+    host.mount(fakeContext(service))
+    expect(service.listed).toEqual(['cherry'])
+    expect(host.status()).toEqual({
+      state: 'ready',
+      reason: {
+        code: 'ready-without-tool',
+        providerName: 'cherry',
+        toolName: 'cherry_subagent',
+        problem: { code: 'no-tools-service' },
+      },
+    })
+  })
+
   it('⑤i the tool is registered under the CONFIGURED `toolName` (SUB-04)', () => {
     // `SubagentConfig.toolName` is validated, defaulted and pinned by its own
     // tests, so a hardcoded name here would be a config field that does nothing:

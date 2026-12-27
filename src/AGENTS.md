@@ -781,21 +781,21 @@ pins the selector clause in every tool schema — 15 of the 16 tools take a
   **0.4.0-rc.1**; the second arm starts at 0.4.0-rc.1 (0.4.0 alphas excluded).
 - **The 0.4 workspace has no `path`.** `toScopeWorkspace` reads `path` when
   present, else `registry.environments.mainDirectory(defaultEnvironmentId)`;
-  a workspace with neither is dropped. The host's `resolveByPath` entity goes
-  through the same normalization.
-- A throwing predicate answers false (a rejection would fail step preparation
-  and take the whole turn down).
+  a workspace with neither is dropped. `resolveByPath` entities use the same
+  normalization.
+- A throwing predicate answers false for that Agent; a bad judgement never
+  fails the round.
 - ONE generation token per judgement round, bumped by its start, `save()` and
-  `invalidateDerived()`: a losing round commits nothing (list, map, judgements
-  alike). `mount()` has an identity too — a second mount releases the first, a
+  `invalidateDerived()`: a losing round commits nothing. `mount()` has an identity too — a second mount releases the first, a
   stale disposer or late injection is inert, and release reports `pending`.
 - `cherry_subagent` is registered by the SUBAGENT subsystem into the same
-  registry, so it follows the same per-agent set.
+  registry and follows the same per-agent set; its activation spec is flat
+  (`provider`/`label`/`cwd`/`prompt`/`parent`/`signal`/`delivery`).
 - Scope governs **tools only**; the settings page and `/cherry-remote/api` are
   never scope-gated.
 - Capability missing is never papered over: `pending` is a neutral wait,
   `unsupported` is a read-only warning with the real cause and save disabled;
-  under both the sixteen stay **unregistered**.
+  under both nothing is registered.
 - The scope document lives at `<dataDir>/scope.json` (0600, atomic, monotonic
   `revision`), **not** in profile YAML. A document that fails to parse or has
   invalid fields is rebuilt on the stricter side with `revision` reset to 0,

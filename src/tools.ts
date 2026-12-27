@@ -168,7 +168,7 @@ interface UploadedSendAttachment extends PreparedSendAttachment {
  * The execution context the host hands a tool body.
  *
  * A transcription of the two fields this plugin reads out of the host's
- * `ToolRunContext` (`@deepseek-ai/dsh-tools@0.2.2-rc.1`, `contracts.d.ts:231` →
+ * `ToolRunContext` (`@deepseek-ai/dsh-tools@0.4.0-rc.1`, `contracts.d.ts:234` →
  * `ToolExecutionInput`): `agent` is OPTIONAL there because a call can arrive
  * without a delegating agent (a nested/PTC dispatch, a headless run), and
  * `signal` is the caller's required cancellation.
@@ -2591,11 +2591,11 @@ export const CHERRY_TOOL_NAMES: readonly string[] = [
  * switch is on — so folding it into the first list would make that bidirectional
  * assertion describe a registration that never happens.
  *
- * Scope governs **by name**, not by ownership: every family tool carries the
- * step-time condition, and a tool registered elsewhere in the assembly carries
- * its own over the same judgement — so it is still governed here. That is why
- * the delegation tool defaults to `cherry_subagent`: an operator who excludes a
- * workspace from the bridge is not offered a way around it by the experiment.
+ * Scope governs **by name**, not by ownership: the family tools and the
+ * delegation tool are all in the same included registry, and the scope host's
+ * per-agent `set` uses this list for both. That is why the delegation tool
+ * defaults to `cherry_subagent`: an operator who excludes a workspace from the
+ * bridge is not offered a way around it by the experiment.
  *
  * A FUNCTION rather than a constant because `subagent.toolName` is configurable
  * (SUB-04): the assembly builds this list from the name the config resolved, so

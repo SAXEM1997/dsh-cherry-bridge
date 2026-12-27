@@ -182,6 +182,9 @@ describe('cherry_subagent execute', () => {
     expect(spec.label).toBe('audit the parser')
     expect(spec.prompt).toEqual([{ type: 'text', text: ARGS.prompt }])
     expect(spec.parent).toBe(PARENT)
+    // The 0.3.0 seam is flat; a dual-shape implementation that also sends the
+    // old nested `request` would pass every field assertion above.
+    expect(spec).not.toHaveProperty('request')
     // The parent's cancellation is the run's: without it a disposed parent leaves
     // the child running.
     expect(spec.signal).toBe(controller.signal)

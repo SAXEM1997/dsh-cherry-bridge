@@ -1,5 +1,5 @@
 /**
- * The step-time scope host (#343/#345) on the 0.3.0 seam: capability probe, the
+ * The per-agent scope host (#343/#345) on the 0.3.0 seam: capability probe, the
  * injection gate and ONE registry included in `ctx.tools`.
  *
  * The 0.2.x `when`/`resolve` path is no longer carried — the engine floor is
@@ -95,10 +95,6 @@ function makeFixture(options: FakeHostOptions & { registry?: CherryToolRegistry 
   return fixture
 }
 
-async function settle(): Promise<void> {
-  for (let index = 0; index < 4; index += 1) await new Promise((resolve) => setTimeout(resolve, 0))
-}
-
 describe('mount: capability probe and the injection gate', () => {
   it('① pending: a mount() whose injection has not arrived registers nothing', () => {
     const fixture = makeFixture({ deferInjection: true })
@@ -126,7 +122,7 @@ describe('mount: capability probe and the injection gate', () => {
     fixture.fake.addAgent({ id: 'agent-a', cwd: '/work/w1' })
     fixture.fake.addAgent({ id: 'agent-b', cwd: '/work/elsewhere' })
     const unmount = fixture.mount()
-    await settle()
+    await vi.waitFor(() => expect(fixture.state.judgement('agent-a')).toBeDefined())
     expect(fixture.state.host()).toMatchObject({ state: 'ready', capable: true })
     expect(fixture.fake.registeredNames()).toHaveLength(16)
 
@@ -195,7 +191,7 @@ describe('mount: capability probe and the injection gate', () => {
     fixture.fake.setWorkspaces([W1])
     fixture.fake.addAgent({ id: 'agent-a', cwd: '/work/w1' })
     const unmount = fixture.mount()
-    await settle()
+    await vi.waitFor(() => expect(fixture.state.judgement('agent-a')).toBeDefined())
 
     expect(fixture.state.save({ mode: 'global', workspaceIds: [] }, 0).ok).toBe(true)
     fixture.host.recompute()
@@ -310,6 +306,24 @@ describe('mount: capability probe and the injection gate', () => {
     fixture.fake.deliverInjection(0)
     expect(fixture.fake.registeredNames()).toEqual([])
     expect(fixture.state.host()).toMatchObject({ state: 'pending', capable: false })
+  })
+
+  it('⑮ a 0.4 workspace resolves its main directory without a path', async () => {
+    const fixture = makeFixture({
+      environments: { mainDirectory: (id) => (id === 'env-1' ? '/w/main' : '/w/other') },
+    })
+    fixture.fake.setWorkspaces([
+      { id: 'ws-1', title: 'main', defaultEnvironmentId: 'env-1', sessionIds: [] },
+    ])
+    fixture.fake.addAgent({ id: 'agent-a', cwd: '/w/main' })
+    expect(fixture.state.save({ mode: 'selected', workspaceIds: ['ws-1'] }, 0).ok).toBe(true)
+
+    const unmount = fixture.mount()
+    await vi.waitFor(() => expect(fixture.fake.resolvedView('agent-a')).toEqual(FAMILY))
+    expect(fixture.state.workspaces()).toEqual([
+      { id: 'ws-1', title: 'main', path: '/w/main', sessionIds: [] },
+    ])
+    unmount()
   })
 
   it('⑭ a selected document saved before mount is applied after the first judgement round', async () => {

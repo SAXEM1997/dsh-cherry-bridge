@@ -45,10 +45,12 @@ import type { CherryToolDefinition } from './tools.js'
  * Why the model-facing tool is missing while the provider is registered.
  *
  * One code per CAUSE, because they send an operator to two different places:
- * one says the host is too old (no `startActivation`), and one is a name
- * collision only the host can describe.
+ * the host has no included registry (`no-tools-service`) or too old a subagent
+ * seam (`no-start-activation`), and one is a name collision only the host can
+ * describe.
  */
 export type SubagentToolProblem =
+  | { readonly code: 'no-tools-service' }
   | { readonly code: 'no-start-activation' }
   | { readonly code: 'host-refused'; readonly message: string }
 
@@ -168,11 +170,13 @@ export function createSubagentHost(parts: {
   /** The delegation runner, bound to this apply's engine. */
   run: CherryProviderDeps['run']
   /**
-   * The 0.3.0 registry: the delegation tool is registered there. Its per-agent
+   * The 0.3.0 registry the assembly included in `ctx.tools`. Its per-agent
    * visibility comes from the scope host's `set`, which already names this tool
-   * in `cherryScopeToolNames`.
+   * in `cherryScopeToolNames`. Absent when the host has no `tools.include`:
+   * the provider may still register, but the model-facing tool cannot be
+   * visible and is reported as `no-tools-service`.
    */
-  registry: CherryToolRegistry
+  registry?: CherryToolRegistry
   log?: (...args: unknown[]) => void
 }): SubagentHost {
   const log = parts.log ?? ((): void => {})
@@ -196,12 +200,6 @@ export function createSubagentHost(parts: {
       // every problem the resolver found.
       if (resolution.kind === 'invalid') return () => {}
 
-      // The static probe of `tools`, off the plugin ROOT ctx — a property read,
-      // legal because `tools` IS in the root fibre's inject list (unlike
-      // `subagents`; see {@link SubagentHostContext.get}). Captured here, at
-      // mount time, so the injected callback reads a value that cannot change
-      // under it.
-
       /**
        * Register the model-facing tool against the service we just registered a
        * provider on.
@@ -216,6 +214,11 @@ export function createSubagentHost(parts: {
         service: SubagentsService,
       ): { release: () => void } | { problem: SubagentToolProblem } => {
         const registry = parts.registry
+        // No included registry means no Agent can ever see the tool. The old
+        // 0.2.x `tools` fallback is gone, so this is the one capability gate
+        // left; without it the status would claim a registration the host
+        // cannot expose.
+        if (registry === undefined) return { problem: { code: 'no-tools-service' } }
         const startActivation = service.startActivation
         // A service with no `startActivation` cannot honour the tool: registering
         // it would promise the model a delegation that throws on every call.

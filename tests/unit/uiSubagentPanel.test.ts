@@ -334,14 +334,14 @@ describe('② the status is rendered from CODES, and the two failures differ', (
           code: 'ready-without-tool',
           providerName: 'cherry',
           toolName: 'cherry_subagent',
-          problem: { code: 'no-step-condition' },
+          problem: { code: 'no-tools-service' },
         }),
       ),
     )
     await screen.findByText('已注册 provider cherry，但工具 cherry_subagent 未注册：')
     expect(
       screen.getByText(
-        '宿主没有 tools.resolve（不支持步骤级激活条件）：工具不注册，以免在所有工作区都可见（fail-closed）。',
+        '宿主没有 tools.include（无法承载按 Agent 的工具注册表）：工具不注册（fail-closed）。',
       ),
     ).toBeDefined()
   })
