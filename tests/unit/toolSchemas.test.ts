@@ -74,6 +74,8 @@ describe('tool parameter schemas: the seven read-only tools', () => {
     const definition = toolOf('cherry_agents')
     expect(definition.parameters.required).toEqual(['device'])
     expect(properties(definition)['device']).toMatchObject({ type: 'string' })
+    expect(properties(definition)['includeAvatars']).toMatchObject({ type: 'boolean' })
+    expect(definition.description).toContain('includeAvatars')
     const limit = properties(definition)['limit']!
     expect(limit['type']).toBe('integer')
     // The caller's ceiling is the AGGREGATE total: it must admit the brief's

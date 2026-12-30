@@ -140,6 +140,14 @@ export interface EffectiveLimits {
    * surfacing a wire-level CONFLICT.
    */
   interactionForms?: number
+  /**
+   * The peer's hello-advertised `agentAvatarsVersion` (protocol 0.14.0),
+   * stored BESIDE the limits for the same reason as `messageSummaries`: absent
+   * through desktop 2.2.9, `1` from 2.2.10 on. ABSENT, never defaulted — a
+   * peer without it does not serve `agent.avatars.read`, and the tool must say
+   * so instead of surfacing a wire-level NOT_FOUND.
+   */
+  avatars?: number
 }
 
 /**
@@ -611,6 +619,7 @@ const RETRYABLE_READ_METHODS: ReadonlySet<string> = new Set([
   'agent.interactions.get',
   'agent.content.read',
   'agent.checkpoints.read',
+  'agent.avatars.read',
 ])
 
 /**
@@ -878,6 +887,8 @@ interface HelloResult {
   agentSessionModelSelection?: boolean
   /** The interaction-forms capability (issue #439), when advertised. */
   agentInteractionFormsVersion?: number
+  /** The agent-avatar capability (protocol 0.14.0), when advertised. */
+  agentAvatarsVersion?: number
 }
 
 interface AuthResult {
@@ -2430,6 +2441,9 @@ export class DeviceConnection {
       ...(hello.agentSessionModelSelection === true ? { modelSelection: true } : {}),
       ...(typeof hello.agentInteractionFormsVersion === 'number'
         ? { interactionForms: hello.agentInteractionFormsVersion }
+        : {}),
+      ...(typeof hello.agentAvatarsVersion === 'number'
+        ? { avatars: hello.agentAvatarsVersion }
         : {}),
     }
 

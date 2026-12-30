@@ -482,6 +482,8 @@ export interface FakeAgentOptions {
   messages?: FakeMessageRecord[]
   /** `agent.messages.list` first-page `userTurnCount` (absent when unset). */
   userTurnCount?: number
+  /** Bytes served by `agent.avatars.read`, keyed by digest (absent digest → NOT_FOUND). */
+  avatars?: Record<string, { mediaType: 'image/webp' | 'image/png'; bytes: Uint8Array }>
   /**
    * Page size the read faces use when a request omits `limit` (the real peer's
    * `DEFAULT_PAGE` is 20). Every reply is clamped to `remoteLimits.pageItems`
@@ -805,6 +807,8 @@ export interface FakeAgentRecord {
   name: string
   emoji?: string
   model?: { modelId: string; providerId: string; name: string } | null
+  /** The 2.2.12 avatar descriptor, passed through by `agent.agents.list`. */
+  avatar?: { mediaType: 'image/webp' | 'image/png'; lightDigest: string; darkDigest?: string }
 }
 
 /** One registered workspace as `agent.workspaces.list` serves it. */
@@ -2984,6 +2988,7 @@ export class FakeCherry {
       case 'agent.messages.list':
       case 'agent.parts.list':
       case 'agent.content.read':
+      case 'agent.avatars.read':
       case 'agent.tasks.list':
       case 'agent.tasks.get':
       case 'agent.tasks.runs.list':
@@ -3923,6 +3928,17 @@ export class FakeCherry {
       const entry = this.#nextScriptedPage(method)
       if (entry !== undefined) return entry(params)
     }
+    if (method === 'agent.avatars.read') {
+      const digest = String(params['digest'] ?? '')
+      const avatar = this.#agent().avatars?.[digest]
+      if (avatar === undefined) throw new FakeRpcError({ reason: 'NOT_FOUND', message: 'Avatar not found' })
+      return {
+        digest,
+        mediaType: avatar.mediaType,
+        dataBase64: Buffer.from(avatar.bytes).toString('base64'),
+        byteLength: avatar.bytes.length,
+      }
+    }
     switch (method) {
       case 'agent.agents.list':
         return this.#page(
@@ -3932,6 +3948,7 @@ export class FakeCherry {
             name: agent.name,
             ...(agent.emoji === undefined ? {} : { emoji: agent.emoji }),
             model: agent.model ?? null,
+            ...(agent.avatar === undefined ? {} : { avatar: agent.avatar }),
           })),
           params,
         )

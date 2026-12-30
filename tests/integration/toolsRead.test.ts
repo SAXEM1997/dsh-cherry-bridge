@@ -4529,3 +4529,203 @@ describe('issue #365: concurrent reads of one ref share a single walk', () => {
     }
   })
 })
+
+// ---------------------------------------------------------------------------
+// issue #469 T7: agent avatars on cherry_agents (protocol 0.14.0)
+// ---------------------------------------------------------------------------
+
+/** A tiny byte string + its digest, standing in for an avatar image. */
+function avatarBytes(): { bytes: Buffer; digest: string } {
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03])
+  return { bytes, digest: createHash('sha256').update(bytes).digest('hex') }
+}
+
+describe('issue #469 T7: cherry_agents includeAvatars', () => {
+  it('⑦a includeAvatars reads the light avatar, saves it, and renders an image block', async () => {
+    const { bytes, digest } = avatarBytes()
+    const attachments = fakeAttachments()
+    const llm = fakeLlm()
+    const rig = await makeRig(
+      {
+        hello: { capabilities: { agentAvatarsVersion: 1 } },
+        agent: {
+          agents: [
+            {
+              agentId: 'agent-1',
+              name: 'Agent One',
+              avatar: { mediaType: 'image/png', lightDigest: digest },
+            },
+          ],
+          avatars: { [digest]: { mediaType: 'image/png', bytes } },
+        },
+      },
+      { attachments: attachments.service, llm },
+    )
+
+    const result = (await rig.call(
+      'cherry_agents',
+      { device: 'dev-A', includeAvatars: true },
+      imageExec(),
+    )) as { items: Array<{ agentId: string; avatarImage?: Record<string, unknown> }> }
+
+    expect(result.items[0]!.avatarImage).toMatchObject({
+      attachmentId: 'att-1',
+      mediaType: 'image/png',
+      bytes: bytes.length,
+      width: 2,
+      height: 3,
+    })
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(1)
+    expect(rig.fake.readCallsFor('agent.avatars.read')[0]!['digest']).toBe(digest)
+    const blocks = rig.render('cherry_agents', result)
+    expect(blocks.filter((block) => block.type === 'image')).toHaveLength(1)
+  })
+
+  it('⑦b includeAvatars without the hello bit answers unsupported before any list call', async () => {
+    const { bytes, digest } = avatarBytes()
+    const rig = await makeRig(
+      {
+        agent: {
+          agents: [
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+          ],
+          avatars: { [digest]: { mediaType: 'image/png', bytes } },
+        },
+      },
+      { attachments: fakeAttachments().service, llm: fakeLlm() },
+    )
+
+    const answer = (await rig.call('cherry_agents', { device: 'dev-A', includeAvatars: true }, imageExec())) as Record<
+      string,
+      unknown
+    >
+    expect(answer['error']).toBe('unsupported')
+    expect(rig.fake.methodCount('agent.agents.list')).toBe(0)
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
+  })
+
+  it('⑦c includeAvatars without a host attachment service answers unsupported before device work', async () => {
+    const { bytes, digest } = avatarBytes()
+    const rig = await makeRig({
+      hello: { capabilities: { agentAvatarsVersion: 1 } },
+      agent: {
+        agents: [
+          { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+        ],
+        avatars: { [digest]: { mediaType: 'image/png', bytes } },
+      },
+    })
+
+    const answer = (await rig.call('cherry_agents', { device: 'dev-A', includeAvatars: true }, imageExec())) as Record<
+      string,
+      unknown
+    >
+    expect(answer['error']).toBe('unsupported')
+    expect(rig.fake.methodCount('agent.agents.list')).toBe(0)
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
+  })
+
+  it('⑦d includeAvatars on a text-only route is refused before any avatar byte is fetched', async () => {
+    const { bytes, digest } = avatarBytes()
+    const rig = await makeRig(
+      {
+        hello: { capabilities: { agentAvatarsVersion: 1 } },
+        agent: {
+          agents: [
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+          ],
+          avatars: { [digest]: { mediaType: 'image/png', bytes } },
+        },
+      },
+      { attachments: fakeAttachments().service, llm: fakeLlm(['text']) },
+    )
+
+    await expect(
+      rig.call('cherry_agents', { device: 'dev-A', includeAvatars: true }, imageExec()),
+    ).rejects.toThrow(/does not declare image input/)
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
+  })
+
+  it('⑦e a digest mismatch degrades that avatar, not the listing', async () => {
+    const { bytes, digest } = avatarBytes()
+    const attachments = fakeAttachments()
+    const rig = await makeRig(
+      {
+        hello: { capabilities: { agentAvatarsVersion: 1 } },
+        agent: {
+          agents: [
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+          ],
+          // The bytes do not hash to the digest the descriptor advertised.
+          avatars: { [digest]: { mediaType: 'image/png', bytes: Buffer.from([1, 2, 3, 4]) } },
+        },
+      },
+      { attachments: attachments.service, llm: fakeLlm() },
+    )
+
+    const result = (await rig.call(
+      'cherry_agents',
+      { device: 'dev-A', includeAvatars: true },
+      imageExec(),
+    )) as { items: Array<{ avatarImage?: { unavailable?: string } }> }
+
+    expect(typeof result.items[0]!.avatarImage?.unavailable).toBe('string')
+    expect(attachments.saved).toHaveLength(0)
+  })
+
+  it('⑦f the per-call image budget omits avatars past the cap', async () => {
+    const first = avatarBytes()
+    const second = avatarBytes()
+    // A second distinct byte string so its digest differs.
+    const secondBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x09, 0x09])
+    const secondDigest = createHash('sha256').update(secondBytes).digest('hex')
+    const attachments = fakeAttachments()
+    const rig = await makeRig(
+      {
+        hello: { capabilities: { agentAvatarsVersion: 1 } },
+        agent: {
+          agents: [
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: first.digest } },
+            {
+              agentId: 'agent-2',
+              name: 'Agent Two',
+              avatar: { mediaType: 'image/png', lightDigest: secondDigest },
+            },
+          ],
+          avatars: {
+            [first.digest]: { mediaType: 'image/png', bytes: first.bytes },
+            [secondDigest]: { mediaType: 'image/png', bytes: secondBytes },
+          },
+        },
+      },
+      { engine: { readImagesPerCall: 1 }, attachments: attachments.service, llm: fakeLlm() },
+    )
+
+    const result = (await rig.call(
+      'cherry_agents',
+      { device: 'dev-A', includeAvatars: true },
+      imageExec(),
+    )) as {
+      items: Array<{ avatarImage?: Record<string, unknown> }>
+    }
+
+    expect(result.items[0]!.avatarImage).toHaveProperty('attachmentId')
+    expect(result.items[1]!.avatarImage).toEqual({ omitted: 'cap' })
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(1)
+    expect(second.bytes.length).toBeGreaterThan(0)
+  })
+
+  it('⑦g without includeAvatars the listing is unchanged and needs no capability, store or image route', async () => {
+    const { digest } = avatarBytes()
+    const rig = await makeRig({
+      agent: {
+        agents: [{ agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } }],
+      },
+    })
+
+    const result = (await rig.call('cherry_agents', { device: 'dev-A' })) as { items: Array<Record<string, unknown>> }
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).not.toHaveProperty('avatarImage')
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
+  })
+})

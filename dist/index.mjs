@@ -3481,7 +3481,8 @@ const RETRYABLE_READ_METHODS = /* @__PURE__ */ new Set([
 	"agent.interactions.list",
 	"agent.interactions.get",
 	"agent.content.read",
-	"agent.checkpoints.read"
+	"agent.checkpoints.read",
+	"agent.avatars.read"
 ]);
 /**
 * Second-level rate smoothing for business requests: admissions are paced at
@@ -4707,7 +4708,8 @@ var DeviceConnection = class {
 			...typeof hello.agentMessageSummariesVersion === "number" ? { messageSummaries: hello.agentMessageSummariesVersion } : {},
 			...typeof hello.agentUploadsVersion === "number" ? { uploads: hello.agentUploadsVersion } : {},
 			...hello.agentSessionModelSelection === true ? { modelSelection: true } : {},
-			...typeof hello.agentInteractionFormsVersion === "number" ? { interactionForms: hello.agentInteractionFormsVersion } : {}
+			...typeof hello.agentInteractionFormsVersion === "number" ? { interactionForms: hello.agentInteractionFormsVersion } : {},
+			...typeof hello.agentAvatarsVersion === "number" ? { avatars: hello.agentAvatarsVersion } : {}
 		};
 		link.client.updateMaxInFlight(businessWindowFor(this.#limits.inFlightRequests));
 		let auth;
@@ -8778,27 +8780,46 @@ function jsonRender(_args, value) {
 * receives the pixels beside it. Images follow newest-message-first part order,
 * the same order the walk projects them in.
 */
+/** One saved-image record as an image block, when every field is present. */
+function imageBlockOf(image) {
+	if (!isRecord$1(image)) return void 0;
+	if (typeof image["attachmentId"] !== "string" || typeof image["mediaType"] !== "string" || typeof image["bytes"] !== "number" || typeof image["width"] !== "number" || typeof image["height"] !== "number") return;
+	return {
+		type: "image",
+		attachment: {
+			attachmentId: image["attachmentId"],
+			mediaType: image["mediaType"],
+			bytes: image["bytes"],
+			width: image["width"],
+			height: image["height"],
+			...typeof image["name"] === "string" ? { name: image["name"] } : {}
+		}
+	};
+}
 function readRender(_args, value) {
 	const blocks = textBlock(JSON.stringify(value, null, 2));
 	if (!isRecord$1(value) || !Array.isArray(value["messages"])) return blocks;
 	for (const message of value["messages"]) {
 		if (!isRecord$1(message) || !Array.isArray(message["parts"])) continue;
 		for (const part of message["parts"]) {
-			if (!isRecord$1(part) || !isRecord$1(part["image"])) continue;
-			const image = part["image"];
-			if (typeof image["attachmentId"] !== "string" || typeof image["mediaType"] !== "string" || typeof image["bytes"] !== "number" || typeof image["width"] !== "number" || typeof image["height"] !== "number") continue;
-			blocks.push({
-				type: "image",
-				attachment: {
-					attachmentId: image["attachmentId"],
-					mediaType: image["mediaType"],
-					bytes: image["bytes"],
-					width: image["width"],
-					height: image["height"],
-					...typeof image["name"] === "string" ? { name: image["name"] } : {}
-				}
-			});
+			if (!isRecord$1(part)) continue;
+			const block = imageBlockOf(part["image"]);
+			if (block !== void 0) blocks.push(block);
 		}
+	}
+	return blocks;
+}
+/**
+* `cherry_agents`'s renderer: the listing as ONE text block, then an image
+* block per agent whose `avatarImage` is a saved attachment.
+*/
+function agentsRender(_args, value) {
+	const blocks = textBlock(JSON.stringify(value, null, 2));
+	if (!isRecord$1(value) || !Array.isArray(value["items"])) return blocks;
+	for (const item of value["items"]) {
+		if (!isRecord$1(item)) continue;
+		const block = imageBlockOf(item["avatarImage"]);
+		if (block !== void 0) blocks.push(block);
 	}
 	return blocks;
 }
@@ -9694,6 +9715,67 @@ var CherryToolEngine = class {
 		}), walk);
 	}
 	/**
+	* Attach one avatar image per agent that advertises a descriptor
+	* (`agentAvatarsVersion: 1`). Each item is REPLACED by a copy carrying
+	* `avatarImage`; a failed avatar degrades that one item, never the listing,
+	* and a budget-topped one says `{ omitted: 'cap' }`.
+	*/
+	async #attachAgentAvatars(connection, items, images) {
+		for (let index = 0; index < items.length; index += 1) {
+			const item = items[index];
+			const avatar = item["avatar"];
+			if (!isRecord$1(avatar)) continue;
+			const set = (avatarImage) => {
+				items[index] = {
+					...item,
+					avatarImage
+				};
+			};
+			const digest = optionalString(avatar["lightDigest"]);
+			const declaredType = optionalString(avatar["mediaType"]);
+			if (digest === void 0 || declaredType !== "image/png" && declaredType !== "image/webp") {
+				set({ unavailable: "avatar descriptor is malformed" });
+				continue;
+			}
+			if (images.images >= images.maxImages) {
+				set({ omitted: "cap" });
+				continue;
+			}
+			try {
+				const result = await connection.rpc.request("agent.avatars.read", { digest });
+				if (result["digest"] !== digest) throw new Error("avatar response digest does not match the request");
+				if (result["mediaType"] !== declaredType) throw new Error("avatar response media type does not match the descriptor");
+				const dataBase64 = optionalString(result["dataBase64"]);
+				if (dataBase64 === void 0) throw new Error("avatar response carried no data");
+				const bytes = Buffer.from(dataBase64, "base64");
+				if (result["byteLength"] !== bytes.length) throw new Error("avatar response byteLength does not match its bytes");
+				if (createHash("sha256").update(bytes).digest("hex") !== digest) throw new Error("avatar bytes do not match the advertised digest");
+				if (bytes.length > images.maxImageBytes || images.bytes + bytes.length > images.maxBytes) {
+					set({ omitted: "cap" });
+					continue;
+				}
+				const agentId = optionalString(item["agentId"]);
+				const saved = await images.attachments.saveImage({
+					data: bytes,
+					mediaType: declaredType,
+					...agentId === void 0 ? {} : { name: `${agentId}.${declaredType === "image/webp" ? "webp" : "png"}` }
+				});
+				images.images += 1;
+				images.bytes += bytes.length;
+				set({
+					attachmentId: saved.attachmentId,
+					mediaType: saved.mediaType,
+					bytes: saved.bytes,
+					width: saved.width,
+					height: saved.height,
+					...saved.name === void 0 ? {} : { name: saved.name }
+				});
+			} catch (error) {
+				set({ unavailable: unavailableReason(error) });
+			}
+		}
+	}
+	/**
 	* The `agent.models.list` walk, shared by `cherry_models` and
 	* {@link CherryToolEngine.listModels} (#426).
 	*
@@ -9881,13 +9963,17 @@ var CherryToolEngine = class {
 	#agentsTool() {
 		return defineCherryTool({
 			name: "cherry_agents",
-			description: "List the Cherry Studio agents available on a device. Paginated: `limit` bounds the TOTAL across pages (default 100, max 1000) and is aggregated internally. A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same tool, device and filters to continue from that stop point (`limit` then bounds the next answer).",
+			description: "List the Cherry Studio agents available on a device. Paginated: `limit` bounds the TOTAL across pages (default 100, max 1000) and is aggregated internally. A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same tool, device and filters to continue from that stop point (`limit` then bounds the next answer). With `includeAvatars: true`, each agent's light avatar is fetched, verified and returned as an image block beside the listing (the desktop must advertise `agentAvatarsVersion`, this deployment needs a host attachment service and an image-capable route; a failed avatar degrades to `avatarImage: { unavailable }`, a budget-topped one to `{ omitted: \"cap\" }`).",
 			parameters: {
 				type: "object",
 				properties: {
 					device: {
 						type: "string",
 						description: "Device selector: exact deviceId, or a unique prefix of a deviceId or display name."
+					},
+					includeAvatars: {
+						type: "boolean",
+						description: "Default false. Fetch each agent's light avatar and return it as an image block. Needs the desktop's `agentAvatarsVersion` capability, a host attachment service and a route that declares image input (same gate as `cherry_read`'s `includeImages`). At most 4 images / 8 MiB per call."
 					},
 					limit: {
 						type: "integer",
@@ -9898,10 +9984,25 @@ var CherryToolEngine = class {
 				required: ["device"],
 				additionalProperties: false
 			},
-			execute: async (args) => {
+			execute: async (args, exec) => {
+				const includeAvatars = args["includeAvatars"] === true;
+				let images;
+				if (includeAvatars) {
+					const attachments = this.#deps.attachments?.();
+					if (attachments === void 0) return {
+						error: "unsupported",
+						message: "this deployment has no host attachment service, so cherry_agents cannot turn agent avatars into image blocks; call cherry_agents without includeAvatars to list the agents"
+					};
+					images = this.#imageBudget(attachments);
+					await this.#assertImageCapableRoute(exec);
+				}
 				const resolved = await this.#linkOr(requiredString(args, "device"));
 				if (resolved.link === void 0) return resolved.verdict;
 				const { connection, record } = resolved.link;
+				if (images !== void 0 && connection.limits.avatars !== 1) return {
+					error: "unsupported",
+					message: "this desktop does not advertise agent avatars (agentAvatarsVersion); call cherry_agents without includeAvatars to list the agents"
+				};
 				const binding = {
 					method: "agent.agents.list",
 					deviceId: record.deviceId,
@@ -9912,8 +10013,10 @@ var CherryToolEngine = class {
 					limit: aggregateLimit(args["limit"]),
 					...resume === void 0 ? {} : { resume }
 				});
+				if (images !== void 0) await this.#attachAgentAvatars(connection, page.items, images);
 				return this.#listPage(page, binding);
-			}
+			},
+			render: agentsRender
 		});
 	}
 	#workspacesTool() {

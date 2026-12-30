@@ -94,7 +94,6 @@ later attempts skip the relay (direct hosts still dial); `cherry_devices`,
 'grant-required'`; a close, identity-mismatch or new connection resets it, not
 the transient `offline` it suppresses. Every face that reports it projects the same
 literal; `relayVerdict` clips the dialing text.
-The `origin` rules are the PIN's (`relayOriginSchema`).
 
 **Pacing: two tiers against the desktop's allowances.**
 
@@ -122,8 +121,7 @@ The `origin` rules are the PIN's (`relayOriginSchema`).
 
 `connection.ping` carries the desktop's `serverTime`; the measured offset converts
 `expiresAt` to local time (`refreshDelayMs`), matching App `DesktopSession.ts`. A
-token already spent waits the 30 s floor (never 1 ms); a ≥5 s offset shift re-arms
-the schedule. A `TOKEN_EXPIRED` reply refreshes once in the background (timer and
+spent token waits the 30 s floor; a 5 s offset shift re-arms the schedule. A `TOKEN_EXPIRED` reply refreshes once in the background (timer and
 reactive share one in-flight call) but the refused call still fails — never replayed.
 
 ## Design decisions and invariants
@@ -231,18 +229,15 @@ revision fails with `ContentIntegrityError`; `toolsReadCache.test.ts` T1b pins
 this beside the cache).
 
 - **Entry & key**: the `agent.parts.list` result — `{revision, page}` — keyed
-  `<deviceId>\0<messageId>` (device-scoped: a message id is the peer's; two
-  desktops can issue the same one). The revision is the FENCE, not part of the
-  key, and it covers parts RECORDS only: the cache inherits the peer's own
-  `REVISION_EXPIRED` staleness class and adds none — and no more strength: the
-  revision is a millisecond wall clock, so two writes inside one millisecond
-  can keep it equal while the parts differ — a shared property of the scheme,
-  not one the cache invented.
+  `<deviceId>\0<messageId>` (device-scoped). The revision is the FENCE, not part of the
+  key, and it covers parts RECORDS only: it inherits `REVISION_EXPIRED` and adds no strength: the revision is a
+  millisecond wall clock, so two writes inside one millisecond can keep it
+  equal while the parts differ.
 - **Never cached**: a row with an EMPTY revision (no fence — defensive only;
   `messageRevision` is a strict decimal), a TRUNCATED
   parts page (a short list
-  from a transient fault is retried, never remembered; the refusal is
-  reason-blind so a future reason cannot reintroduce the bug), and a page above
+  from a transient fault is never remembered; reason-blind, so a future
+  reason cannot reintroduce the bug), and a page above
   `MESSAGE_CACHE_ENTRY_BYTES` (1 MiB; walked fresh rather than allowed to crowd
   out a device's working set).
 - **A failed part does NOT forget the list**: degradation happens in
@@ -543,11 +538,9 @@ faces share it and one vocabulary:
   slack, newest-first), and
 - `cherry_read`.
 
-The constraint that failed in the field is the **MCP output boundary**: it does
-not care which tool produced an oversized answer ("value is not lossless JSON"
-loses the verdict *along with* the content). One budget, one reason word; what
-differs between the faces is the **message ceiling**, not the cost of a message.
-A second value would drift silently.
+An oversized answer fails at the **MCP output boundary** ("value is not lossless
+JSON") whichever tool produced it, losing the verdict with the content. One
+budget, one reason word; only the message ceiling differs.
 
 The budget is checked only **between** messages and the first message is always
 taken before any check: the **newest message is always returned whole**, and a
@@ -649,6 +642,15 @@ response variant and the `form` / `toolName` / `hasForm` on an interaction.
   clipped.
 - A `submit` is a COMMAND: same ledger, same cache-derived triple.
 
+### Agent avatars (protocol 0.14.0)
+
+hello `agentAvatarsVersion: 1` is `limits.avatars` (absent through desktop 2.2.9):
+absent means `agent.avatars.read` is not served. `cherry_agents {includeAvatars}`
+refuses before device work without the host attachment service or an
+image-capable route, then requires the bit. Each light avatar is digest-verified
+and saved; `avatarImage` degrades per item (`unavailable` / `{omitted:'cap'}`),
+never the listing.
+
 ### `cherry_tasks`: an optional face discovered by PROBING (#381)
 
 `agent.tasks.*` is declared by 0.8.0 and SERVED from desktop 2.2.1, but **no
@@ -668,8 +670,8 @@ rule: probe, latch, never widen `degraded`).
 - **A `NOT_FOUND` carrying a CURSOR does not latch.** A stale position on a
   serving peer answers it too, so only the first, cursorless request probes.
   `get` / `run` never latch on `NOT_FOUND` (`㉛h`); only `-32601` does.
-- A task's prompt comes back as stored — `{text}`, or a `{ref}` this face does NOT
-  fetch (no tool exposes `agent.tasks.content.read`).
+- A task's prompt comes back as stored (`{text}` or `{ref}`); no tool fetches
+  `agent.tasks.content.read`.
 
 ### Device archive: scheme+port per host
 
