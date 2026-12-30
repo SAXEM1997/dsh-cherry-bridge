@@ -70,10 +70,9 @@ candidates — see [Device archive](#device-archive-schemeport-per-host).
 
 **Relay dialing (#438).** `@cherrystudio/relay-client@0.1.0` (pinned; deps
 `relay-protocol` + `@libp2p/utils`) reaches a desktop with no public address.
-It declares **no license** (`relay-client` and `relay-protocol` alike;
-protocol/transport pins are MIT) — accepted: both are Cherry first-party
-packages from the public registry, never redistributed by this tarball; the
-answer is an upstream license. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
+It declares **no license** (`relay-client`/`relay-protocol` alike;
+protocol/transport are MIT) — accepted: Cherry first-party public-registry
+packages, never redistributed here; the answer is upstream. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
 relay-ONLY (`endpoints: []`). Dial order: every direct candidate, THEN the relay
 once (a relay-only record walks straight to it) — and the DIRECT phase is
 bounded to ONE connect timeout when a relay exists: no candidate STARTS on a
@@ -973,10 +972,10 @@ refuse; (3) `Origin` present and not same-origin with `Host` → refuse;
   rendezvous/framing contract (`@cherrystudio/relay-client`,
   `@cherrystudio/relay-protocol`); relay dialing is #438 (implemented, `@cherrystudio/relay-client@0.1.0` pinned).
 
-**Verified desktop range: 2.1.4 → 2.2.8.** mDNS, protocol versions and
+**Verified desktop range: 2.1.4 → 2.2.12.** (2.2.12 smoke 2026-12-30: hello `avatars:1`, agents/read/create/send.) mDNS, protocol versions and
 Noise saw **zero changes**; 2.2.1 first REGISTERS the five `agent.tasks.*`
 handlers, 2.2.2 stamps 0.8.0 / 0.2.6 behind them, 2.2.5 lifts the packages to
-0.10.0 / 0.2.8 additively; pairing only ADDED the v3 QR arm, then v4.
+0.10.0 / 0.2.8 additively; pairing only ADDED the v3/v4 QR arms.
 Notable faces:
 
 | Upstream change | Impact |

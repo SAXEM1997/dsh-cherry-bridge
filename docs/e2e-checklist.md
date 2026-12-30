@@ -767,3 +767,38 @@ Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是�
 
 失败时的第一手判断：`relay-grant-required` = 对端入口要求 Cherry Cloud 许可（我们永远不送 grant），
 换自建入口；`relay-unreachable` = 会合地址连不上（TLS/端口/DNS），不是许可问题。
+
+## 0.8.0 补充（#469 · Cherry Studio 2.2.12 · 协议 pin 0.14.1 / 工具面）
+
+> 本轮走查的是 **2.2.12 上的协议面与新增工具面**，不是已发布插件的进程内 HTTP 面：用仓库里的
+> `DeviceConnection` + `registerCherryTools` 直连 `10.6.0.4:23333`（ISV-ZYX，档案在
+> `/dsh-home/cherry-remote/devices.json`），证明的是「线路/工具面在这台桌面上能工作」。
+> 桌面端版本由维护者告知为 **2.2.12**；协议没有 app 版本字段，但 `connection.hello` 广告了
+> `agentAvatarsVersion`（`avatars: 1`），据此可证它 ≥ 2.2.10。冒烟脚本是临时 vitest 文件，
+> 跑完即删，未提交。桌面上留了一个本次新建的会话 `1386ca84-3add-46e2-b36a-9feb3f8d2575`
+> （标题 `0.8.0 live smoke`）。
+
+| 项 | 结果 | 观测 |
+| --- | --- | --- |
+| hello 协商结果 | 通过 | `heartbeatMs:20000`、`subscriptions:8`、`pageItems:100`、`inFlightRequests:16`、`unackedBytes:262144`、`messageSummaries:1`、`uploads:1`、`modelSelection:true`、`interactionForms:1`、**`avatars:1`**；线路版本仍是 `[1]` |
+| `cherry_agents` 基础读取 | 通过 | 6 个 agent：Treasure / Cherry Assistant / 办公助理 / Cherry 小助手 / skillopt / 产品反馈；列表项带 `agentId`/`name`/`emoji`/`model`，**均无 `avatar` 描述符**（都是 emoji 头像） |
+| `cherry_agents {includeAvatars:true}` | 通过（无头像可取） | 返回同样的 6 个 agent；因没有 `avatar` 描述符，没有任何 `avatarImage`，也没有发起取图——hello 位与三条前置门（附件服务、image 路由、能力位）均通过，坏消息只会在真头像上出现 |
+| `agent.avatars.read` 真机字节往返 | **未走查** | 这台桌面上的 6 个 agent 都没有图片头像（没有 `lightDigest` 可传）；环回 fake 的 ⑦a–⑦g 覆盖取图、校验、预算与降级 |
+| `cherry_tasks` 默认 `list` | 通过 | 1 个任务 `daily-briefing`（`taskId: b59cacdf…`，`status:"paused"`，`trigger:{kind:"cron",expr:"0 1 * * *"}`，`nextRunAt:null`，`truncated:false`） |
+| `cherry_sessions`（不带过滤） | 通过 | `limit:5` 得 5 条；`limit:100` 得 31 条；条目含 `sessionId`/`agentId`/`workspaceId`/`workspaceKind`/`title`/`updatedAt`/`historyRevision`/`idleRevision` |
+| `cherry_sessions {taskId}` | 通过（无正例） | 用上面那个 `taskId` 过滤返回 0 条——这台桌面没有任务关联会话；参数被对端接受（无 schema 拒绝），每条都正常应答 |
+| `cherry_read` 的 `userTurnCount` | 通过 | 既有会话 `e8e2c8c0…`（`limit:3`）顶层 `userTurnCount:46`；新建冒烟会话读回时 `userTurnCount:1` |
+| `cherry_read` 的 `{ref}` 内容路径 | 通过 | 会话 `36f88054…`（`limit:3`，21 个 part）：2 个 part 的内容 >4096 字符（最大 **14,664** 字符），**0 个 `unavailable`、0 个 `incomplete`**；另用 raw `agent.parts.list` 确认这些 part 在线上就是 `content.ref`（例如 `contentId: …:1:out`、`revision: 1786585219560`、`byteLength: "20478"`、sha256），所以内容确由 `agent.content.read` 取回并校验 |
+| `cherry_create` | 通过 | `{device, agentId, workspaceId: 20c081c5…, title: "0.8.0 live smoke"}` → `status:"applied"`，`sessionId: 1386ca84…`，`workspaceKind:"registered"` |
+| `cherry_send` + `cherry_read` 一轮 | 通过 | 发送 `Reply with exactly the word: pong` → `status:"completed"`，回执 `executionId: 24bced64…`，`text:"pong"`；`cherry_read` 读回 2 条消息（user 文本 + assistant reasoning，回复文本 `pong`），`userTurnCount:1` |
+| `cherry_workspaces` | 通过 | agent `Treasure`（`6c08c098…`）有 5 个注册工作区，首个即 `20c081c5…` |
+| 按方法 `-32601` 锁存 / 重连清理 | **未走查** | 本机只有一台 2.2.12，没有「部分注册」的桌面；环回 `㉛p`–`㉛s` 覆盖 |
+| 内容读取重试（Task 4） | **未走查** | 真机没有注入 `RATE_LIMITED`/`TOKEN_EXPIRED`/`RESOURCE_EXHAUSTED` 的手段；环回 `④s1`–`④s7` + `connection.test.ts` 覆盖 |
+| token 刷新（时钟偏移 / 反应式） | **未走查** | 真机没有制造时钟偏移/过期刷新的事件；单元/环回覆盖 |
+
+**本轮未覆盖**（**不是通过**）：
+
+- **真头像字节**：需要桌面上一个设了图片头像的 agent（`agent.agents.list` 才会带 `avatar` 描述符）。
+- **任务关联会话的 `taskId` 正例**：这台桌面没有任务会话。
+- **`-32601` 方法级锁存**、**内容读取重试**、**token 刷新**：都要故障注入或旧桌面，真机上没有构造。
+- **配对、replay、多设备、交互应答、上传、`/scope`、设置页**：不在本轮改动面上，没有重跑。
