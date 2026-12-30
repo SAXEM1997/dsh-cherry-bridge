@@ -253,6 +253,41 @@ function readCursor(value: unknown): AgentCursor | undefined {
   return { sessionId, streamEpoch, seq }
 }
 
+/**
+ * The descriptor field that disagrees with what was asked or with itself, or
+ * undefined when it is consistent (spec §6.3, the App's SessionSync check).
+ * A replay descriptor is a promise about WHICH cursor the subscription starts
+ * at (`fromCursor`) and HOW FAR the peer has pumped (`highWatermark`); a
+ * descriptor that breaks either promise must be refused before `activate`,
+ * never installed — activating a cursor the caller did not request silently
+ * skips or duplicates history.
+ */
+function replayMismatch(
+  fromCursor: AgentCursor,
+  highWatermark: AgentCursor,
+  requested: AgentCursor | undefined,
+  sessionId: string,
+): string | undefined {
+  if (fromCursor.sessionId !== sessionId) return 'fromCursor.sessionId'
+  if (highWatermark.sessionId !== sessionId) return 'highWatermark.sessionId'
+  if (highWatermark.streamEpoch !== fromCursor.streamEpoch) return 'highWatermark.streamEpoch'
+  const fromSeq = decimalSeq(fromCursor.seq)
+  const watermarkSeq = decimalSeq(highWatermark.seq)
+  if (fromSeq === undefined) return 'fromCursor.seq'
+  if (watermarkSeq === undefined) return 'highWatermark.seq'
+  if (watermarkSeq < fromSeq) return 'highWatermark.seq'
+  if (requested !== undefined) {
+    if (fromCursor.streamEpoch !== requested.streamEpoch) return 'fromCursor.streamEpoch'
+    if (fromCursor.seq !== requested.seq) return 'fromCursor.seq'
+  }
+  return undefined
+}
+
+/** A cursor `seq` is a canonical decimal (no leading zeros, no sign). */
+function decimalSeq(seq: string): bigint | undefined {
+  return /^(0|[1-9][0-9]*)$/.test(seq) ? BigInt(seq) : undefined
+}
+
 export class SessionSubscriptions {
   readonly #rpc: JsonRpcClient
   /** Clamped to the peer-negotiated cap (see the class doc). */
@@ -761,6 +796,10 @@ export class SessionSubscriptions {
     const highWatermark = readCursor(result['highWatermark'])
     if (cursor === undefined || highWatermark === undefined) {
       throw new Error(`agent.sessions.subscribe returned a malformed replay descriptor for ${sessionId}`)
+    }
+    const mismatch = replayMismatch(cursor, highWatermark, fromCursor, sessionId)
+    if (mismatch !== undefined) {
+      throw new Error(`agent.sessions.subscribe returned a replay descriptor that does not match ${mismatch} for ${sessionId}`)
     }
     return {
       mode: 'replay',

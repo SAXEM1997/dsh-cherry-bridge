@@ -5890,6 +5890,33 @@ function readCursor$1(value) {
 		seq
 	};
 }
+/**
+* The descriptor field that disagrees with what was asked or with itself, or
+* undefined when it is consistent (spec §6.3, the App's SessionSync check).
+* A replay descriptor is a promise about WHICH cursor the subscription starts
+* at (`fromCursor`) and HOW FAR the peer has pumped (`highWatermark`); a
+* descriptor that breaks either promise must be refused before `activate`,
+* never installed — activating a cursor the caller did not request silently
+* skips or duplicates history.
+*/
+function replayMismatch(fromCursor, highWatermark, requested, sessionId) {
+	if (fromCursor.sessionId !== sessionId) return "fromCursor.sessionId";
+	if (highWatermark.sessionId !== sessionId) return "highWatermark.sessionId";
+	if (highWatermark.streamEpoch !== fromCursor.streamEpoch) return "highWatermark.streamEpoch";
+	const fromSeq = decimalSeq(fromCursor.seq);
+	const watermarkSeq = decimalSeq(highWatermark.seq);
+	if (fromSeq === void 0) return "fromCursor.seq";
+	if (watermarkSeq === void 0) return "highWatermark.seq";
+	if (watermarkSeq < fromSeq) return "highWatermark.seq";
+	if (requested !== void 0) {
+		if (fromCursor.streamEpoch !== requested.streamEpoch) return "fromCursor.streamEpoch";
+		if (fromCursor.seq !== requested.seq) return "fromCursor.seq";
+	}
+}
+/** A cursor `seq` is a canonical decimal (no leading zeros, no sign). */
+function decimalSeq(seq) {
+	return /^(0|[1-9][0-9]*)$/.test(seq) ? BigInt(seq) : void 0;
+}
 var SessionSubscriptions = class {
 	#rpc;
 	/** Clamped to the peer-negotiated cap (see the class doc). */
@@ -6307,6 +6334,8 @@ var SessionSubscriptions = class {
 		const cursor = readCursor$1(result["fromCursor"]);
 		const highWatermark = readCursor$1(result["highWatermark"]);
 		if (cursor === void 0 || highWatermark === void 0) throw new Error(`agent.sessions.subscribe returned a malformed replay descriptor for ${sessionId}`);
+		const mismatch = replayMismatch(cursor, highWatermark, fromCursor, sessionId);
+		if (mismatch !== void 0) throw new Error(`agent.sessions.subscribe returned a replay descriptor that does not match ${mismatch} for ${sessionId}`);
 		return {
 			mode: "replay",
 			subscriptionId,

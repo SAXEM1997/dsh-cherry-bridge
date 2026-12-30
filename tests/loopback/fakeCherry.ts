@@ -380,6 +380,16 @@ export interface FakeAgentOptions {
    */
   watermark?: number
   /**
+   * Rewrites the replay descriptor the fake is about to return (spec §6.3).
+   * Lets a test hand the client a descriptor that disagrees with the requested
+   * cursor or with the session — a peer bug the client must refuse BEFORE
+   * `agent.subscriptions.activate`.
+   */
+  overrideReplayDescriptor?: (descriptor: {
+    fromCursor: AgentCursor
+    highWatermark: AgentCursor
+  }) => { fromCursor: AgentCursor; highWatermark: AgentCursor }
+  /**
    * Oldest seq still retained by the replay window. A requested cursor older
    * than `firstRetainedSeq - 1` is refused with a `checkpoint` descriptor
    * ("replay window evicted") — the §6 「replay 超预算 → checkpoint 回退」 face
@@ -3450,11 +3460,12 @@ export class FakeCherry {
       this.#checkpointCursorBySubscription.set(subscriptionId, cursor)
       this.#subscriptionPhases.push('prepared')
       this.#subscribeCalls.push({ sessionId, cursor, mode: 'replay', subscriptionId })
+      const descriptor = { fromCursor: cursor, highWatermark: this.cursorFor(sessionId) }
+      const final = this.#agent().overrideReplayDescriptor?.(descriptor) ?? descriptor
       return {
         subscriptionId,
         mode: 'replay',
-        fromCursor: cursor,
-        highWatermark: this.cursorFor(sessionId),
+        ...final,
         leaseExpiresAt: new Date(Date.now() + (this.#agent().checkpointMs ?? remoteLimits.checkpointMs)).toISOString(),
       }
     }
