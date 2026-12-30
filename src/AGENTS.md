@@ -16,16 +16,16 @@ Pinned at **exact versions**, no `^`, with contract assertions on the pins:
 
 | Package | Version |
 | --- | --- |
-| `@cherrystudio/remote-protocol` | `0.13.0` |
-| `@cherrystudio/remote-transport` | `0.3.0` |
+| `@cherrystudio/remote-protocol` | `0.14.1` |
+| `@cherrystudio/remote-transport` | `0.3.2` |
 | `ws` | `8.22.0` |
 | `zod` | `4.3.4` |
 
-Desktop versions ship: 2.2.7–2.2.8 → 0.13.0 / 0.3.0; 2.2.5 → 0.10.0 / 0.2.8;
-2.2.2 → 0.8.0 / 0.2.6; 2.1.8–2.1.10 → 0.7.0 / 0.2.5. The wire VERSION (`[1]`)
-is identical across all of them, and later releases only ADD surfaces (table
-below); the 0.13.0 bump (#437) is for QR v4 — a 0.10.0 client still speaks
-to 2.2.8.
+Desktop versions ship: 2.2.10–2.2.12 → 0.14.1 / 0.3.2; 2.2.7–2.2.9 → 0.13.0 / 0.3.0; 2.2.5 →
+0.10.0 / 0.2.8; 2.2.2 → 0.8.0 / 0.2.6; 2.1.8–2.1.10 → 0.7.0 / 0.2.5. The wire VERSION (`[1]`) is
+identical across all of them; later releases only ADD surfaces (table below); 0.14.0 adds
+`avatar` / `agent.avatars.read` / `userTurnCount`, 0.14.1 docs only, transport 0.3.2 only its
+protocol dependency.
 
 **Wire budget (from `remoteLimits` in the protocol package):**
 
@@ -37,9 +37,8 @@ to 2.2.8.
 | `unackedBytes` | 262,144 (256 KiB) | beyond this much un-acked delivery the peer HOLDS `agent.events`, terminal included; we ack at ¼ of it (hello value, else this) (#212) |
 
 Through 2.1.7 `pageItems: 100` fat parts produced a record the transport
-killed; the byte-safe clamps (`defaults.ts`: 4-bytes-per-char over the peer's
-4,096-char `INLINE_TEXT_LIMIT`, +2 KiB) fix it; the effective page size is
-`min(negotiated pageItems, clamp)`.
+killed; the byte-safe clamps (`defaults.ts`, over the peer's 4,096-char
+`INLINE_TEXT_LIMIT`) keep the effective page at `min(negotiated pageItems, clamp)`.
 
 **Upstream context (#21854, shipped in 2.1.8).** A `PAGE_ITEM_BYTES` budget
 (62,279) was added to every paged `agent.*.list` face; an item that cannot fit
@@ -71,11 +70,9 @@ candidates — see [Device archive](#device-archive-schemeport-per-host).
 
 **Relay dialing (#438).** `@cherrystudio/relay-client@0.1.0` (pinned; deps
 `relay-protocol` + `@libp2p/utils`) reaches a desktop with no public address.
-It declares **no license** (`relay-client` and `relay-protocol` alike; the
-protocol/transport pins are MIT) — accepted: both are Cherry first-party
-packages pulled from the public registry, never redistributed by this tarball
-(they are `dependencies`, externalized in `dist`); the answer is an upstream
-license. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
+It declares **no license** (`relay-client`/`relay-protocol` alike;
+protocol/transport are MIT) — accepted: Cherry first-party public-registry
+packages, never redistributed here; the answer is upstream. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
 relay-ONLY (`endpoints: []`). Dial order: every direct candidate, THEN the relay
 once (a relay-only record walks straight to it) — and the DIRECT phase is
 bounded to ONE connect timeout when a relay exists: no candidate STARTS on a
@@ -96,7 +93,6 @@ later attempts skip the relay (direct hosts still dial); `cherry_devices`,
 'grant-required'`; a close, identity-mismatch or new connection resets it, not
 the transient `offline` it suppresses. Every face that reports it projects the same
 literal; `relayVerdict` clips the dialing text.
-The `origin` rules are the PIN's (`relayOriginSchema`).
 
 **Pacing: two tiers against the desktop's allowances.**
 
@@ -120,6 +116,13 @@ The `origin` rules are the PIN's (`relayOriginSchema`).
 - Since 2.1.6 the desktop externalizes every part over **4,096 characters**,
   making multi-slice content walks the common case.
 
+### Token refresh: schedule on the desktop's clock
+
+`connection.ping` carries the desktop's `serverTime`; the offset converts
+`expiresAt` to local time (`refreshDelayMs`), matching App `DesktopSession.ts`. A
+spent token waits the 30 s floor; a 5 s shift re-arms. A `TOKEN_EXPIRED` reply refreshes once in the background (timer and
+reactive share one call) but the refused call still fails (only `agent.content.read` retries, below).
+
 ## Design decisions and invariants
 
 These are load-bearing; the code comments are the long version.
@@ -137,6 +140,12 @@ These are load-bearing; the code comments are the long version.
   with the **original `commandId`**, and the desktop's command ledger replays
   the original receipt. Only the same id with a *different* body is an
   idempotency conflict.
+- A **transient content read** is retried twice (spec §6.4): `agent.content.read`
+  only, on `RATE_LIMITED` / `TOKEN_EXPIRED` / `RESOURCE_EXHAUSTED` unless
+  `details.retryable: false`, waiting 50 ms then 150 ms (`RATE_LIMITED`
+  `retryAfterMs` wins, ≤ 5 s). Each retry re-takes the pacing admission and
+  honours the caller's deadline; a spent deadline stops it. Final classification
+  is unchanged (`RATE_LIMITED` fails the whole read; the others degrade the part).
 
 ### Uploads: binary chunks on the same channel
 
@@ -178,8 +187,8 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
 ### Memory: 32 MiB per ref, ~3× assembly, 4 refs at once
 
 - `MAX_EXTERNALIZED_BYTES` = 32 MiB caps **one `{ref}`**, the same ceiling the
-  official client applies. It is a refusal to start a walk that could never
-  finish, not a proof about the content. A part above it is `unavailable`.
+  official client applies. A refusal to start a walk that could never finish,
+  not a proof about the content. A part above it is `unavailable`.
 - Assembling one ref's content holds roughly **3× its size** at peak: the
   decoded slices, the single concatenation the digest and decoder need, and
   the decoded string. That is the price of never hashing a mutable buffer.
@@ -191,14 +200,12 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
   **4 × 3 × 32 MiB = 384 MiB worst case**, and in ordinary traffic
   `4 × 3 × (the declared size)`.
   It bounds what is ASSEMBLED, not everything resident: the caller keeps the
-  finished content OUTSIDE this product (up to one message per concurrent read;
-  `AGGREGATE_BYTES` is judged between messages), plus the parts cache's 32 MiB
-  per device.
+  finished content OUTSIDE this product (up to one message per concurrent read),
+  plus the parts cache's 32 MiB per device.
 - **A slice window does not change that peak (#329).** Slices are decoded as
   they are CONSUMED, so the 3× stands per content; the window costs at most 8
-  undecoded slices, fills only by PREDICTION (a run of full contiguous slices
-  fixes the stride, any deviation DISCARDS it), and is never awaited, only
-  pre-observed. Its effective width is `min(8, reported / 2)`.
+  undecoded slices, fills only by prediction of a full contiguous run, and is
+  never awaited, only pre-observed. Its effective width is `min(8, reported / 2)`.
 - **The gate's boundary with the deadline (issue #21).** While a caller is
   QUEUED it honours its budget: at the deadline it leaves the queue and fails
   (`ContentGateTimeoutError` → the part degrades to `unavailable`). A slot that
@@ -221,18 +228,15 @@ revision fails with `ContentIntegrityError`; `toolsReadCache.test.ts` T1b pins
 this beside the cache).
 
 - **Entry & key**: the `agent.parts.list` result — `{revision, page}` — keyed
-  `<deviceId>\0<messageId>` (device-scoped: a message id is the peer's; two
-  desktops can issue the same one). The revision is the FENCE, not part of the
-  key, and it covers parts RECORDS only: the cache inherits the peer's own
-  `REVISION_EXPIRED` staleness class and adds none — and no more strength: the
-  revision is a millisecond wall clock, so two writes inside one millisecond
-  can keep it equal while the parts differ — a shared property of the scheme,
-  not one the cache invented.
+  `<deviceId>\0<messageId>` (device-scoped). The revision is the FENCE, not part of the
+  key, and it covers parts RECORDS only: it inherits `REVISION_EXPIRED` and adds no strength: the revision is a
+  millisecond wall clock, so two writes inside one millisecond can keep it
+  equal while the parts differ.
 - **Never cached**: a row with an EMPTY revision (no fence — defensive only;
   `messageRevision` is a strict decimal), a TRUNCATED
   parts page (a short list
-  from a transient fault is retried, never remembered; the refusal is
-  reason-blind so a future reason cannot reintroduce the bug), and a page above
+  from a transient fault is never remembered; reason-blind, so a future
+  reason cannot reintroduce the bug), and a page above
   `MESSAGE_CACHE_ENTRY_BYTES` (1 MiB; walked fresh rather than allowed to crowd
   out a device's working set).
 - **A failed part does NOT forget the list**: degradation happens in
@@ -243,8 +247,7 @@ this beside the cache).
   fat parts can reach the 1 MiB entry cap. `MESSAGE_CACHE_BYTES_PER_DEVICE` =
   32 MiB; an entry over either cap is refused, never stored by evicting the
   device wholesale.
-- **Eviction is FIFO** — `Map` order IS the policy (the same choice `#remember`
-  documents). A **refresh keeps the key's insertion position** (a rewrite, not
+- **Eviction is FIFO** — `Map` order IS the policy. A **refresh keeps the key's insertion position** (a rewrite, not
   a use; delete-then-set would make it LRU). Room is made BEFORE a
   write for the write's **growth** (`bytes - previous`, zero when it shrinks),
   so a device never passes budget on either path — the refresh-that-grew case
@@ -281,8 +284,8 @@ this beside the cache).
   PROTOCOL violation, refused on EVERY page, terminal or not: `pageOf` types the
   field `array(item)`, so a page with no rows says `items: []`. Read as an empty
   page it loses a whole page silently — on a terminal page even as
-  `truncated: false`. The throw names the shape it got (`missing`, `null`, …)
-  and never the payload, and runs **before** the dropped-item bookkeeping.
+  `truncated: false`. The throw names the shape it got (`missing`, `null`, …),
+  never the payload, and runs **before** dropped-item bookkeeping.
 - **Cursors.** A non-advancing cursor is refused, and so is one that **loops
   back** to a served position (a `seen` set per walk). `MAX_AGGREGATE_PAGES`
   (10,000) backstops every other non-terminating shape.
@@ -325,8 +328,8 @@ at all: since #12 a read whose link dies waits up to `transportRetryWaitMs`
   spends an admission and a round trip, and between messages so one message's
   parts walk cannot start with no time left. One bound is left over: a request
   ALREADY queued for its pacing slot is released by the limiter, so it can be
-  refused up to one `#minGapMs` late (36 ms shared, 5 ms content). Refusing it
-  earlier needs deadline-aware pacing — a separate piece of work.
+  refused up to one `#minGapMs` late (36 ms shared, 5 ms content); refusing it
+  earlier needs deadline-aware pacing.
 - **A spent budget is a STOP, not a failure.** The message walk and the parts
   walk stop where they are and report `'deadline'` — the third
   `truncationReason`, beside `'limit'` and `'aggregate-bytes'` — and the content
@@ -399,17 +402,17 @@ Three `truncationReason` values mean different things:
   message**; the resume read starts cursorless, scans from the newest end until
   it has met the anchor (discarding pages whole), and returns what follows it.
 
-**The peer's cursor format is never parsed or validated** (an opaque keyset
-token; the loopback peer's is a numeric offset). Every token we emit is
+**The peer's cursor format is never parsed or validated** (an opaque keyset colon
+token). Every token we emit is
 self-describing and every token we accept carries one of our two prefixes;
 anything else is refused **before any device work** — the real desktop
 **silently swallows** a malformed cursor, so a forwarded foreign string would
 come back as the newest page presented as "continued history".
 
 **An anchor the walk cannot find is loud.** When the terminal page arrives with
-the anchor unfound, the read throws naming the message id (it is probably gone),
-never an empty page that reads as "no older history"; a scan past
-`MAX_ANCHOR_SCAN_PAGES` (500 pages) throws for the same reason.
+the anchor unfound, the read throws naming the message id, never an empty page
+that reads as "no older history"; a scan past `MAX_ANCHOR_SCAN_PAGES` (500
+pages) throws too.
 
 **Every existing guard stays in force during a scan** — the stuck-cursor check,
 the cursor-cycle `seen` set, the consecutive-empty-page run (which counts the
@@ -442,31 +445,27 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   shared with `cherry_read`'s `messagesResumeCursor`) is enforced by the parser and
   stated in the parameter's DESCRIPTION, never as a `maxLength` keyword: the
   host's enforced parameter subset has none (issue #219).
-- **The checksum is the load-bearing half of that change, not the length.** The
-  position is the one field no structural check can validate: over 20,000 random
+- **The checksum is the load-bearing half, not the length.** Over 20,000 random
   single-character corruptions of the old base64-JSON token, **28.7% were
   accepted with a different position**, and the desktop's decoders
   (`decodePinnedListCursor`, `decodeListCursor`) fall back to the FIRST page for
-  a position they cannot parse — "continue from here" became the newest page
-  presented as older history. Every single-character corruption is now refused
+  a position they cannot parse. Every single-character corruption is now refused
   locally, and the token is 225 → ~100 characters on the sessions worst case.
 - **Two faces, two prefixes (issue #72).** The message face owns `cursor:` /
   `after:`; the list face owns `list:`. They must stay disjoint: while they
   shared one prefix, a list token replayed as `messagesResumeCursor` was a legal
   message cursor and was forwarded to the desktop, which serves its FIRST page
-  for a position it cannot parse. Each face now refuses the other's prefix with
-  a message naming the mistake where the prefix identifies the other face (a bare `after:` on a list
-  tool gets the generic "must be a `list:` token" verdict).
+  for a position it cannot parse. Each face refuses the other's prefix with a
+  message naming the mistake where the prefix identifies the other face.
   The two exceptions are about OUR OWN retired formats, never about the peer's:
   a v1 list token is recognised by DECODING it (it lived under `cursor:` and its
   payload is colon-free base64url, so the message face would otherwise forward
   it), and it is named as an older format FIRST. A peer position is never
   inspected for a marker: `cursor:list:20` is still a message cursor whose
   `list:20` position travels verbatim, because the peer's format is opaque.
-- A v1 token (base64 JSON, `{v,m,d,h,p}`) is refused by name — a plugin upgrade
-  invalidates a held token, and "start the walk over" is the actionable answer,
-  so that refusal does NOT reuse the generic "…or replay the token" tail: a v1
-  token can never be replayed, whoever holds it.
+- A v1 token (base64 JSON, `{v,m,d,h,p}`) is refused by name — an upgrade
+  invalidates held tokens, and "start the walk over" is the actionable answer;
+  this refusal never offers the generic "…or replay the token" tail.
 - **Both faces name only a remainder their own parser would accept, and the rule
   lives in ONE pair of helpers.** `nameableRemainder` is the content dimension —
   `mangledRemainder` itself, the predicate `parseMessageResume` and
@@ -538,11 +537,9 @@ faces share it and one vocabulary:
   slack, newest-first), and
 - `cherry_read`.
 
-The constraint that failed in the field is the **MCP output boundary**: it does
-not care which tool produced an oversized answer ("value is not lossless JSON"
-loses the verdict *along with* the content). One budget, one reason word; what
-differs between the faces is the **message ceiling**, not the cost of a message.
-A second value would drift silently.
+An oversized answer fails at the **MCP output boundary** ("value is not lossless
+JSON") whichever tool produced it, losing the verdict with the content. One
+budget, one reason word; only the message ceiling differs.
 
 The budget is checked only **between** messages and the first message is always
 taken before any check: the **newest message is always returned whole**, and a
@@ -644,26 +641,36 @@ response variant and the `form` / `toolName` / `hasForm` on an interaction.
   clipped.
 - A `submit` is a COMMAND: same ledger, same cache-derived triple.
 
+### Agent avatars (protocol 0.14.0)
+
+hello `agentAvatarsVersion: 1` is `limits.avatars` (absent through desktop 2.2.9):
+absent means `agent.avatars.read` is not served. `cherry_agents {includeAvatars}`
+refuses before device work without the host attachment service or an
+image-capable route, then requires the bit. Each light avatar is digest-verified
+and saved; `avatarImage` degrades per item (`unavailable` / `{omitted:'cap'}`),
+never the listing.
+
 ### `cherry_tasks`: an optional face discovered by PROBING (#381)
 
 `agent.tasks.*` is declared by 0.8.0 and SERVED from desktop 2.2.1, but **no
 hello bit advertises it**, so support is discovered, not negotiated (ADR-0001
-rule 2: probe, latch, never widen `degraded`).
+rule: probe, latch, never widen `degraded`).
 
 - **The probe is the work.** A CURSORLESS, FIRST-page `agent.tasks.list` answering
   `NOT_FOUND` / `UPGRADE_REQUIRED` means no task face: `{"error":"unsupported"}`,
   and the connection is latched.
-- **A method never REGISTERED is the same verdict from ANY action.**
-  `json-rpc-2.0` answers `-32601` with no `data` (`isMethodNotFound`), so `list`,
-  `get`, `runs` and `run` all latch on it, on any page.
-- **The latch is a `WeakSet<DeviceConnection>`, cleared when that connection
+- **A method never REGISTERED latches ONLY that method.** `json-rpc-2.0` answers
+  `-32601` with no `data` (`isMethodNotFound`); each method latches on it, on any
+  page, and a partial face keeps the rest (#469).
+- **The face latch is a `WeakSet<DeviceConnection>`, the per-method one a
+  `WeakMap<DeviceConnection, Set<string>>`; both are cleared when the connection
   reports `offline` or `identity-mismatch`.** A reconnect reuses the pooled
-  instance (`connectionFor`), so `#watchConnection` resets it explicitly.
+  instance (`connectionFor`), so `#watchConnection` resets both.
 - **A `NOT_FOUND` carrying a CURSOR does not latch.** A stale position on a
   serving peer answers it too, so only the first, cursorless request probes.
   `get` / `run` never latch on `NOT_FOUND` (`㉛h`); only `-32601` does.
-- A task's prompt comes back as stored — `{text}`, or a `{ref}` this face does NOT
-  fetch (no tool exposes `agent.tasks.content.read`).
+- A task's prompt comes back as stored (`{text}` or `{ref}`); no tool fetches
+  `agent.tasks.content.read`.
 
 ### Device archive: scheme+port per host
 
@@ -965,25 +972,25 @@ refuse; (3) `Origin` present and not same-origin with `Host` → refuse;
   rendezvous/framing contract (`@cherrystudio/relay-client`,
   `@cherrystudio/relay-protocol`); relay dialing is #438 (implemented, `@cherrystudio/relay-client@0.1.0` pinned).
 
-**Verified desktop range: 2.1.4 → 2.2.8.** mDNS, protocol versions (`[1]`) and
+**Verified desktop range: 2.1.4 → 2.2.12.** (2.2.12 smoke 2026-12-30: hello `avatars:1`, agents/read/create/send.) mDNS, protocol versions and
 Noise saw **zero changes**; 2.2.1 first REGISTERS the five `agent.tasks.*`
 handlers, 2.2.2 stamps 0.8.0 / 0.2.6 behind them, 2.2.5 lifts the packages to
-0.10.0 / 0.2.8 additively; pairing only ADDED the v3 QR arm, then v4.
+0.10.0 / 0.2.8 additively; pairing only ADDED the v3/v4 QR arms.
 Notable faces:
 
 | Upstream change | Impact |
 | --- | --- |
 | 2.1.5 hello adds `agentUploadsVersion` / `agentUploadChecksum` / `agentAttachmentSelections` + 5 `agentUpload*` limits | Additive: hello is loose, limits read by name |
-| 2.1.5 record framing adds a binary marker (first byte `1`) for upload chunks | Additive: JSON records unchanged; upload chunks are the one binary frame |
+| 2.1.5 upload chunks add a binary marker (first byte `1`) | JSON records unchanged; the one binary frame |
 | 2.1.5 attachments project as `{kind: 'file', name, ref}` | Default metadata-only; `includeImages` fetches accepted images (#307) |
 | 2.1.5 `agent.messages.send` requires non-empty trimmed `text` | `cherry_send` rejects blank text WITHOUT attachments as `text-empty` |
-| `agent.content.read` relaxed to 512/s | Our 32/s shared budget is unchanged; the content tier exists for throughput, not for the ceiling |
-| 2.1.5 keychain-less Linux stores the identity as plaintext 0600; identity is never regenerated | Upgrades need **no re-pairing** |
-| 2.1.7 lifts the shared allowance to 256/s; over-budget is `RATE_LIMITED` + `retryAfterMs`, not a 1011 close | No schema change; our 32/s default is far below |
-| 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — custom host/port/security `endpoints`; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the bit (#105); a byte-budget page may be SHORTER, which our walk follows |
-| 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
-| 2.2.5: 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` bit and `MODEL_UNAVAILABLE` | Gate the model on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key; a disconnect also drops the session's attachment selections |
-| 2.2.7: Cherry Relay — the desktop dials OUT to `wss://<origin>/v1/relay`, so a client reaches it with no public port; relay-only invitations are **QR v4**, and `connection.endpoints` gains `relay` | `relay` is on every status, so its presence is not proof the listener is ready (see [Relay dialing](#relay-dialing-438)) |
-| `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
+| `agent.content.read` relaxed to 512/s | 32/s shared budget stays; content tier is throughput, not a ceiling |
+| 2.1.5 keychain-less Linux stores the identity as plaintext 0600 | Upgrades need **no re-pairing** |
+| 2.1.7 shared allowance 256/s; over-budget is `RATE_LIMITED` + `retryAfterMs` | No schema change; 32/s stays far below |
+| 2.1.8: v3 QR (`bc570d2b9`) custom host/port/security `endpoints`; paged summaries behind the `agentMessageSummariesVersion` bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the bit (#105); a byte-budget page may be SHORTER, which our walk follows |
+| 2.1.9/2.1.10: only `RemoteConnection.send()`'s write chain (`16d9487a9`) | No client change: answers come from list snapshots; `SecondWindowRateLimiter` cannot reject |
+| 2.2.5: 0.10.0 adds `agent.models.list`, optional `model` on `agent.sessions.create`, the `agentSessionModelSelection` bit and `MODEL_UNAVAILABLE` | Gate the model on the hello bit (`sessions.create` is strict); disconnects drop attachment selections |
+| 2.2.7: Cherry Relay — the desktop dials OUT to `wss://<origin>/v1/relay`; relay-only invitations are **QR v4**, `connection.endpoints` gains `relay` | `relay` on every status is not proof the listener is ready (see [Relay dialing](#relay-dialing-438)) |
+| `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge; unrelated to remote access |
 
 

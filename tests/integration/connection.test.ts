@@ -383,6 +383,64 @@ describe('DeviceConnection over a real loopback channel', () => {
     expect(connection.state).toBe('connected')
   })
 
+  it('②b a desktop clock 60 s ahead still refreshes before the token expires locally', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake({
+      tokenTtlMs: 1_200,
+      serverClockOffsetMs: 60_000,
+      hello: { heartbeatMs: 50 },
+    })
+    const connection = makeConnection({ identity, record: recordFor(fakeInfo) })
+
+    await connection.connect()
+    await waitFor(() => fakeInfo.fake.refreshCount >= 1)
+    // The desktop's expiry is in ITS clock; the real local expiry is offset
+    // earlier. Scheduling from local Date.now alone would refresh ten seconds
+    // after the local expiry — the pong's serverTime corrects it.
+    const first = fakeInfo.fake.tokenIssues[0]!
+    expect(fakeInfo.fake.refreshCalls[0]!).toBeLessThan(first.expiresAt - 60_000)
+    expect(connection.state).toBe('connected')
+  })
+
+  it('②c a desktop clock 60 s behind never sends the refresh into a 1 ms storm', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake({
+      tokenTtlMs: 1_200,
+      serverClockOffsetMs: -60_000,
+      hello: { heartbeatMs: 50 },
+    })
+    const connection = makeConnection({ identity, record: recordFor(fakeInfo) })
+
+    await connection.connect()
+    // The first schedule sees a remaining time already <= 0. The old
+    // `max(ttl - lead, 1)` fired at 1 ms and looped; the 30 s floor plus the
+    // corrected clock keeps the first refresh at ~600 ms. Wait for observable
+    // heartbeats (50 ms apart) rather than sleeping, then assert no refresh.
+    await waitFor(() => fakeInfo.fake.methodCount('connection.ping') >= 2)
+    expect(fakeInfo.fake.refreshCount).toBe(0)
+    expect(connection.state).toBe('connected')
+  })
+
+  it('②d a TOKEN_EXPIRED business reply refreshes in the background without replaying the call', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake({
+      agent: { failNext: { 'agent.agents.list': { reason: 'TOKEN_EXPIRED', message: 'token expired' } } },
+    })
+    const connection = makeConnection({ identity, record: recordFor(fakeInfo) })
+
+    await connection.connect()
+    await expect(connection.rpc.request('agent.agents.list', {})).rejects.toMatchObject({
+      data: { reason: 'TOKEN_EXPIRED' },
+    })
+    await waitFor(() => fakeInfo.fake.refreshCount >= 1)
+    // The expired call is a verdict, not something to replay: the App refreshes
+    // the token and lets the caller retry.
+    expect(fakeInfo.fake.methodCount('agent.agents.list')).toBe(1)
+    await expect(connection.rpc.request('agent.agents.list', {})).resolves.toBeDefined()
+    expect(fakeInfo.fake.methodCount('agent.agents.list')).toBe(2)
+    expect(connection.state).toBe('connected')
+  })
+
   it('③ marks the device identity-mismatch and disconnects when the peer static key does not match the pinned record', async () => {
     const identity = await createDeviceIdentity()
     const otherKey = await createDeviceIdentity()
@@ -2279,6 +2337,109 @@ describe('DeviceConnection over a real loopback channel', () => {
  * it closed the whole socket with 1011, which the transport-loss tests cover).
  * The client must wait that delay out and replay a READ once, never a command.
  */
+/**
+ * Spec §6.4: a transient `agent.content.read` refusal is retried twice at the
+ * App's cadence (50 ms, 150 ms) before the failure reaches the caller. Every
+ * other read keeps the single RATE_LIMITED replay and no retry loop.
+ */
+describe('spec §6.4: transient agent.content.read retries', () => {
+  const params = { sessionId: 's-1', contentId: 'content-1', revision: '1', offset: '0', maxBytes: 1024 }
+
+  async function connectWithContent(options: FakeCherryOptions = {}): Promise<{
+    connection: DeviceConnection
+    fakeInfo: FakeInfo
+  }> {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake(options)
+    fakeInfo.fake.setContentBytes('content-1', '1', new TextEncoder().encode('hello'))
+    const connection = makeConnection({ identity, record: recordFor(fakeInfo) })
+    await connection.connect()
+    return { connection, fakeInfo }
+  }
+
+  it('④s1 retries a RESOURCE_EXHAUSTED content read twice and succeeds on the third attempt', async () => {
+    const { connection, fakeInfo } = await connectWithContent()
+    fakeInfo.fake.queueReadFailures(
+      'agent.content.read',
+      { reason: 'RESOURCE_EXHAUSTED', message: 'try again' },
+      { reason: 'RESOURCE_EXHAUSTED', message: 'try again' },
+    )
+    await expect(connection.rpc.request('agent.content.read', params)).resolves.toMatchObject({ contentId: 'content-1' })
+    expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(3)
+  })
+
+  it('④s2 gives up after three attempts and returns the peer last refusal', async () => {
+    const { connection, fakeInfo } = await connectWithContent()
+    fakeInfo.fake.queueReadFailures(
+      'agent.content.read',
+      { reason: 'RESOURCE_EXHAUSTED', message: 'first' },
+      { reason: 'RESOURCE_EXHAUSTED', message: 'second' },
+      { reason: 'RESOURCE_EXHAUSTED', message: 'still busy' },
+    )
+    await expect(connection.rpc.request('agent.content.read', params)).rejects.toMatchObject({
+      data: { reason: 'RESOURCE_EXHAUSTED', message: 'still busy' },
+    })
+    expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(3)
+  })
+
+  it('④s3 honours details.retryable=false and does not retry', async () => {
+    const { connection, fakeInfo } = await connectWithContent()
+    fakeInfo.fake.queueReadFailures('agent.content.read', {
+      reason: 'RESOURCE_EXHAUSTED',
+      message: 'too large to ever fit',
+      details: { retryable: false },
+    })
+    await expect(connection.rpc.request('agent.content.read', params)).rejects.toMatchObject({
+      data: { reason: 'RESOURCE_EXHAUSTED' },
+    })
+    expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(1)
+  })
+
+  it('④s4 a TOKEN_EXPIRED content read is retried and triggers a background refresh', async () => {
+    const { connection, fakeInfo } = await connectWithContent()
+    fakeInfo.fake.queueReadFailures('agent.content.read', { reason: 'TOKEN_EXPIRED', message: 'expired' })
+    await expect(connection.rpc.request('agent.content.read', params)).resolves.toMatchObject({ contentId: 'content-1' })
+    expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(2)
+    await waitFor(() => fakeInfo.fake.refreshCount >= 1)
+  })
+
+  it('④s5 honours RATE_LIMITED retryAfterMs over the base delay', async () => {
+    const { connection, fakeInfo } = await connectWithContent()
+    fakeInfo.fake.queueReadFailures('agent.content.read', {
+      reason: 'RATE_LIMITED',
+      message: 'slow down',
+      retryAfterMs: 400,
+    })
+    // A deadline INSIDE retryAfterMs: with the 50 ms base delay the retry would
+    // already have been sent and succeeded; honouring retryAfterMs stops here.
+    await expect(
+      connection.rpc.request('agent.content.read', params, { deadline: performance.now() + 100 }),
+    ).rejects.toBeInstanceOf(RpcDeadlineExceededError)
+    expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(1)
+  })
+
+  it('④s6 a spent deadline stops the retry before it is sent', async () => {
+    const { connection, fakeInfo } = await connectWithContent()
+    fakeInfo.fake.queueReadFailures('agent.content.read', {
+      reason: 'RESOURCE_EXHAUSTED',
+      message: 'try again',
+    })
+    await expect(
+      connection.rpc.request('agent.content.read', params, { deadline: performance.now() + 15 }),
+    ).rejects.toBeInstanceOf(RpcDeadlineExceededError)
+    expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(1)
+  })
+
+  it('④s7 other read methods are not retried on RESOURCE_EXHAUSTED', async () => {
+    const { connection, fakeInfo } = await connectWithContent()
+    fakeInfo.fake.queueReadFailures('agent.agents.list', { reason: 'RESOURCE_EXHAUSTED', message: 'try again' })
+    await expect(connection.rpc.request('agent.agents.list', {})).rejects.toMatchObject({
+      data: { reason: 'RESOURCE_EXHAUSTED' },
+    })
+    expect(fakeInfo.fake.methodCount('agent.agents.list')).toBe(1)
+  })
+})
+
 describe('issue #104: a RATE_LIMITED refusal (desktop >= 2.1.7)', () => {
   it('⑭a waits `retryAfterMs` and replays a READ once, without losing the socket', async () => {
     const identity = await createDeviceIdentity()

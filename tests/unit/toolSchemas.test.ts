@@ -74,6 +74,8 @@ describe('tool parameter schemas: the seven read-only tools', () => {
     const definition = toolOf('cherry_agents')
     expect(definition.parameters.required).toEqual(['device'])
     expect(properties(definition)['device']).toMatchObject({ type: 'string' })
+    expect(properties(definition)['includeAvatars']).toMatchObject({ type: 'boolean' })
+    expect(definition.description).toContain('includeAvatars')
     const limit = properties(definition)['limit']!
     expect(limit['type']).toBe('integer')
     // The caller's ceiling is the AGGREGATE total: it must admit the brief's
@@ -91,11 +93,12 @@ describe('tool parameter schemas: the seven read-only tools', () => {
     expect(properties(definition)['limit']!['type']).toBe('integer')
   })
 
-  it('cherry_sessions requires device and exposes the two filter passthroughs plus the aggregate cap', () => {
+  it('cherry_sessions requires device and exposes the three filter passthroughs plus the aggregate cap', () => {
     const definition = toolOf('cherry_sessions')
     expect(definition.parameters.required).toEqual(['device'])
     expect(properties(definition)['agentId']).toMatchObject({ type: 'string' })
     expect(properties(definition)['workspaceId']).toMatchObject({ type: 'string' })
+    expect(properties(definition)['taskId']).toMatchObject({ type: 'string' })
     expect(properties(definition)['limit']!['type']).toBe('integer')
   })
 

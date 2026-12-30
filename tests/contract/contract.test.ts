@@ -839,17 +839,16 @@ describe('⑤ the pinned protocol versions', () => {
     const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>
     }
-    // 0.13.0 is the first protocol that DECLARES the relay agent (#437): QR v4
-    // (`v:4` + `endpoints` + optional `relay`), the optional `relay` on
-    // `connection.endpoints`, the `connectionP2PVersion` hello bit and the
-    // `p2p.offer|exchange|commit` methods, plus interaction forms
-    // (`interaction.form`, the `submit` response variant). 0.10.0 declared
+    // 0.14.0 ADDS `avatar` on `agent.agents.list`, `agent.avatars.read` and
+    // the optional first-page `userTurnCount` on `agent.messages.list`; 0.14.1
+    // changes docs only. Transport 0.3.2 is its matching wire: 0.3.1/0.3.2
+    // only move the transport's protocol dependency, and 0.3.0 added only the
+    // P2P data-channel module this package does not import. 0.13.0 declared
+    // the relay agent (#437) and interaction forms; 0.10.0 declared
     // session-level model selection (#421); 0.8.0 the five `agent.tasks.*`
-    // methods (#381). Transport 0.3.0 is its matching wire: the two move
-    // together, and 0.3.0 adds only the P2P data-channel module this package
-    // does not import.
-    expect(manifest.dependencies?.['@cherrystudio/remote-protocol']).toBe('0.13.0')
-    expect(manifest.dependencies?.['@cherrystudio/remote-transport']).toBe('0.3.0')
+    // methods (#381).
+    expect(manifest.dependencies?.['@cherrystudio/remote-protocol']).toBe('0.14.1')
+    expect(manifest.dependencies?.['@cherrystudio/remote-transport']).toBe('0.3.2')
     for (const name of ['@cherrystudio/remote-protocol', '@cherrystudio/remote-transport']) {
       const declared = manifest.dependencies![name]!
       expect(declared.startsWith('^')).toBe(false)
@@ -964,8 +963,8 @@ describe('⑤ the pinned protocol versions', () => {
 
   it('the INSTALLED packages really are those versions (the pin is not aspirational)', async () => {
     for (const [name, version] of [
-      ['@cherrystudio/remote-protocol', '0.13.0'],
-      ['@cherrystudio/remote-transport', '0.3.0'],
+      ['@cherrystudio/remote-protocol', '0.14.1'],
+      ['@cherrystudio/remote-transport', '0.3.2'],
       ['@cherrystudio/relay-client', '0.1.0'],
     ] as const) {
       const manifest = JSON.parse(
@@ -991,6 +990,16 @@ describe('⑤ the pinned protocol versions', () => {
         '@libp2p/peer-id'
       ],
     )
+  })
+
+  it('the transport declares the same protocol version we pin', () => {
+    // The protocol/transport pair moves together: transport 0.3.1/0.3.2 only
+    // bump their protocol dependency, and a pair split across versions would
+    // make the wire we test against differ from the wire the transport ships.
+    const transport = JSON.parse(
+      readFileSync(join(repoRoot, 'node_modules/@cherrystudio/remote-transport/package.json'), 'utf8'),
+    ) as { dependencies?: Record<string, string> }
+    expect(transport.dependencies?.['@cherrystudio/remote-protocol']).toBe('0.14.1')
   })
 })
 

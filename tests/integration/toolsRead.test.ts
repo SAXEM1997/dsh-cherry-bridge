@@ -286,6 +286,87 @@ describe('read-only cherry tools over a real loopback channel', () => {
     expect(rig.fake.connectionCount).toBe(1)
   })
 
+  it('④za cherry_read returns the first page\'s userTurnCount', async () => {
+    const rig = await makeRig({
+      agent: {
+        sessions: [
+          { sessionId: 's-1', agentId: 'agent-1', workspaceId: 'ws-1', title: 'Hello', historyRevision: '1000' },
+        ],
+        messages: [
+          {
+            messageId: 'm-1',
+            revision: '1001',
+            role: 'user',
+            status: 'success',
+            parts: [{ kind: 'text', text: 'hello' }],
+          },
+        ],
+        userTurnCount: 42,
+      },
+    })
+
+    const result = (await rig.call('cherry_read', { device: 'dev-A', sessionId: 's-1' })) as Record<string, unknown>
+    expect(result['userTurnCount']).toBe(42)
+  })
+
+  it('④zb cherry_read omits userTurnCount when the peer does not send it', async () => {
+    const rig = await makeRig({
+      agent: {
+        sessions: [
+          { sessionId: 's-1', agentId: 'agent-1', workspaceId: 'ws-1', title: 'Hello', historyRevision: '1000' },
+        ],
+        messages: [
+          {
+            messageId: 'm-1',
+            revision: '1001',
+            role: 'user',
+            status: 'success',
+            parts: [{ kind: 'text', text: 'hello' }],
+          },
+        ],
+      },
+    })
+
+    const result = (await rig.call('cherry_read', { device: 'dev-A', sessionId: 's-1' })) as Record<string, unknown>
+    expect('userTurnCount' in result).toBe(false)
+  })
+
+  it('④zc cherry_read ignores a userTurnCount that only arrives on a later page', async () => {
+    const rig = await makeRig({
+      agent: {
+        // Force a second page so a non-conforming peer can attach the field late.
+        maxPageSize: 1,
+        sessions: [
+          { sessionId: 's-1', agentId: 'agent-1', workspaceId: 'ws-1', title: 'Hello', historyRevision: '1000' },
+        ],
+        messages: [
+          {
+            messageId: 'm-1',
+            revision: '1001',
+            role: 'user',
+            status: 'success',
+            parts: [{ kind: 'text', text: 'hello' }],
+          },
+          {
+            messageId: 'm-2',
+            revision: '1002',
+            role: 'assistant',
+            status: 'success',
+            parts: [{ kind: 'text', text: 'hi' }],
+          },
+        ],
+        userTurnCountLate: 42,
+      },
+    })
+
+    const result = (await rig.call('cherry_read', { device: 'dev-A', sessionId: 's-1', limit: 2 })) as Record<
+      string,
+      unknown
+    >
+    expect(rig.fake.readCallsFor('agent.messages.list')).toHaveLength(2)
+    expect('userTurnCount' in result).toBe(false)
+  })
+
   it('②a cherry_agents aggregates ten 16-item pages into the 150-item aggregate, clamping each page to the byte-safe page budget', async () => {
     // The peer holds 150 agents. A per-page limit of `pageItems` (100) would
     // ask for a page whose serialized record can exceed the transport's 64 KiB
@@ -3061,12 +3142,12 @@ describe('issue #103: failure metadata on the shared projection', () => {
 })
 
 describe('issue #104: a rate-limited content read is not degraded', () => {
-  it('④z a RATE_LIMITED content read fails the WHOLE read after one replay, never an `unavailable` part', async () => {
+  it('④z a RATE_LIMITED content read fails the WHOLE read after the retry cadence, never an `unavailable` part', async () => {
     // A rate limit is SESSION-wide: if the slice is refused, the others will be
     // too. Degrading the part would hand back a "complete" message whose text
     // is silently empty — exactly the shape `incomplete` exists to prevent. The
-    // connection waits `retryAfterMs` and replays once; a second refusal ends
-    // the read.
+    // connection retries a transient content read twice (spec §6.4, the App's
+    // 50/150 ms cadence); a third refusal ends the read.
     const big = 'R'.repeat(30 * 1024)
     const rig = await makeRig({
       rateLimitMethods: ['agent.content.read'],
@@ -3102,8 +3183,8 @@ describe('issue #104: a rate-limited content read is not degraded', () => {
     // `commandId` — a read has neither a dispatch gate nor a ledger entry.
     expect((error as Error).message).not.toContain('this attempt was not applied')
     expect((error as Error).message).not.toContain('SAME commandId')
-    // The slice was refused and replayed exactly once; the second refusal ended it.
-    expect(rig.fake.methodCount('agent.content.read')).toBe(2)
+    // The slice was refused, retried twice, and the third refusal ended it.
+    expect(rig.fake.methodCount('agent.content.read')).toBe(3)
   })
 })
 
@@ -4473,14 +4554,211 @@ describe('issue #365: concurrent reads of one ref share a single walk', () => {
     ])
     expect(settled.map((entry) => entry.status)).toEqual(['rejected', 'rejected'])
     // ONE walk, and the count proves it. The shared walk asks for its first
-    // slice once and the connection replays that ONE `RATE_LIMITED` refusal
-    // (`#replayAfterRateLimit`), so a shared walk is 2 requests; two walks would
-    // be 4. Without this assertion the case proves only that both CALLS reject —
-    // a per-caller walk hits the same failing offset and rejects with the same
+    // slice three times — the first attempt plus the two content-read retries
+    // (spec §6.4) — so a shared walk is 3 requests; two walks would be 6.
+    // Without this assertion the case proves only that both CALLS reject — a
+    // per-caller walk hits the same failing offset and rejects with the same
     // words, so it would pass a broken implementation.
-    expect(rig.fake.contentReadsServed() - before).toBe(2)
+    expect(rig.fake.contentReadsServed() - before).toBe(3)
     for (const entry of settled) {
       expect((entry as PromiseRejectedResult).reason).toMatchObject({ message: expect.stringMatching(/shared walk is gone/i) })
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// issue #469 T7: agent avatars on cherry_agents (protocol 0.14.0)
+// ---------------------------------------------------------------------------
+
+/** Two valid 1x1 PNGs (69 bytes each), so a saved avatar is a decodable image. */
+const AVATAR_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC',
+  'base64',
+)
+const OTHER_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNg+M8AAAICAQBF9FLUAAAAAElFTkSuQmCC',
+  'base64',
+)
+
+/** A valid PNG + its true sha256 digest, standing in for an avatar image. */
+function avatarBytes(bytes: Buffer = AVATAR_PNG): { bytes: Buffer; digest: string } {
+  return { bytes, digest: createHash('sha256').update(bytes).digest('hex') }
+}
+
+describe('issue #469 T7: cherry_agents includeAvatars', () => {
+  it('⑲a includeAvatars reads the light avatar, saves it, and renders an image block', async () => {
+    const { bytes, digest } = avatarBytes()
+    const attachments = fakeAttachments()
+    const llm = fakeLlm()
+    const rig = await makeRig(
+      {
+        hello: { capabilities: { agentAvatarsVersion: 1 } },
+        agent: {
+          agents: [
+            {
+              agentId: 'agent-1',
+              name: 'Agent One',
+              avatar: { mediaType: 'image/png', lightDigest: digest },
+            },
+          ],
+          avatars: { [digest]: { mediaType: 'image/png', bytes } },
+        },
+      },
+      { attachments: attachments.service, llm },
+    )
+
+    const result = (await rig.call(
+      'cherry_agents',
+      { device: 'dev-A', includeAvatars: true },
+      imageExec(),
+    )) as { items: Array<{ agentId: string; avatarImage?: Record<string, unknown> }> }
+
+    expect(result.items[0]!.avatarImage).toMatchObject({
+      attachmentId: 'att-1',
+      mediaType: 'image/png',
+      bytes: bytes.length,
+      width: 2,
+      height: 3,
+    })
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(1)
+    expect(rig.fake.readCallsFor('agent.avatars.read')[0]!['digest']).toBe(digest)
+    const blocks = rig.render('cherry_agents', result)
+    expect(blocks.filter((block) => block.type === 'image')).toHaveLength(1)
+  })
+
+  it('⑲b includeAvatars without the hello bit answers unsupported before any list call', async () => {
+    const { bytes, digest } = avatarBytes()
+    const rig = await makeRig(
+      {
+        agent: {
+          agents: [
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+          ],
+          avatars: { [digest]: { mediaType: 'image/png', bytes } },
+        },
+      },
+      { attachments: fakeAttachments().service, llm: fakeLlm() },
+    )
+
+    const answer = (await rig.call('cherry_agents', { device: 'dev-A', includeAvatars: true }, imageExec())) as Record<
+      string,
+      unknown
+    >
+    expect(answer['error']).toBe('unsupported')
+    expect(rig.fake.methodCount('agent.agents.list')).toBe(0)
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
+  })
+
+  it('⑲c includeAvatars without a host attachment service answers unsupported before device work', async () => {
+    const { bytes, digest } = avatarBytes()
+    const rig = await makeRig({
+      hello: { capabilities: { agentAvatarsVersion: 1 } },
+      agent: {
+        agents: [
+          { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+        ],
+        avatars: { [digest]: { mediaType: 'image/png', bytes } },
+      },
+    })
+
+    const answer = (await rig.call('cherry_agents', { device: 'dev-A', includeAvatars: true }, imageExec())) as Record<
+      string,
+      unknown
+    >
+    expect(answer['error']).toBe('unsupported')
+    expect(rig.fake.methodCount('agent.agents.list')).toBe(0)
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
+  })
+
+  it('⑲d includeAvatars on a text-only route is refused before any avatar byte is fetched', async () => {
+    const { bytes, digest } = avatarBytes()
+    const rig = await makeRig(
+      {
+        hello: { capabilities: { agentAvatarsVersion: 1 } },
+        agent: {
+          agents: [
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+          ],
+          avatars: { [digest]: { mediaType: 'image/png', bytes } },
+        },
+      },
+      { attachments: fakeAttachments().service, llm: fakeLlm(['text']) },
+    )
+
+    await expect(
+      rig.call('cherry_agents', { device: 'dev-A', includeAvatars: true }, imageExec()),
+    ).rejects.toThrow(/does not declare image input/)
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
+  })
+
+  it('⑲e a digest mismatch degrades that avatar, not the listing', async () => {
+    const { digest } = avatarBytes()
+    const attachments = fakeAttachments()
+    const rig = await makeRig(
+      {
+        hello: { capabilities: { agentAvatarsVersion: 1 } },
+        agent: {
+          agents: [
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+          ],
+          // Valid PNG bytes that do not hash to the digest the descriptor advertised.
+          avatars: { [digest]: { mediaType: 'image/png', bytes: OTHER_PNG } },
+        },
+      },
+      { attachments: attachments.service, llm: fakeLlm() },
+    )
+
+    const result = (await rig.call(
+      'cherry_agents',
+      { device: 'dev-A', includeAvatars: true },
+      imageExec(),
+    )) as { items: Array<{ avatarImage?: { unavailable?: string } }> }
+
+    expect(typeof result.items[0]!.avatarImage?.unavailable).toBe('string')
+    expect(attachments.saved).toHaveLength(0)
+  })
+
+  it('⑲f the per-call image budget omits avatars past the cap', async () => {
+    const { bytes, digest } = avatarBytes()
+    const attachments = fakeAttachments()
+    const rig = await makeRig(
+      {
+        hello: { capabilities: { agentAvatarsVersion: 1 } },
+        agent: {
+          agents: [
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+            { agentId: 'agent-2', name: 'Agent Two', avatar: { mediaType: 'image/png', lightDigest: digest } },
+          ],
+          avatars: { [digest]: { mediaType: 'image/png', bytes } },
+        },
+      },
+      { engine: { readImagesPerCall: 1 }, attachments: attachments.service, llm: fakeLlm() },
+    )
+
+    const result = (await rig.call(
+      'cherry_agents',
+      { device: 'dev-A', includeAvatars: true },
+      imageExec(),
+    )) as {
+      items: Array<{ avatarImage?: Record<string, unknown> }>
+    }
+
+    expect(result.items[0]!.avatarImage).toHaveProperty('attachmentId')
+    expect(result.items[1]!.avatarImage).toEqual({ omitted: 'cap' })
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(1)
+  })
+
+  it('⑲g without includeAvatars the listing is unchanged and needs no capability, store or image route', async () => {
+    const { digest } = avatarBytes()
+    const rig = await makeRig({
+      agent: {
+        agents: [{ agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } }],
+      },
+    })
+
+    const result = (await rig.call('cherry_agents', { device: 'dev-A' })) as { items: Array<Record<string, unknown>> }
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).not.toHaveProperty('avatarImage')
+    expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
   })
 })

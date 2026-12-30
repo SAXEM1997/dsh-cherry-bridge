@@ -766,6 +766,12 @@ export interface CherryReadSnapshot {
    * what stopped it. The loss is stated rather than repaired.
    */
   messagesResumeCursor?: string
+  /**
+   * How many user turns the session contains (protocol 0.14.0), taken from the
+   * FIRST page of `agent.messages.list`; absent when the peer did not send a
+   * non-negative safe integer.
+   */
+  userTurnCount?: number
 }
 
 /**
@@ -2350,6 +2356,31 @@ function jsonRender(_args: unknown, value: unknown): ToolContentBlock[] {
   return textBlock(JSON.stringify(value, null, 2))
 }
 
+/** One saved-image record as an image block, when every field is present. */
+function imageBlockOf(image: unknown): ToolContentBlock | undefined {
+  if (!isRecord(image)) return undefined
+  if (
+    typeof image['attachmentId'] !== 'string' ||
+    typeof image['mediaType'] !== 'string' ||
+    typeof image['bytes'] !== 'number' ||
+    typeof image['width'] !== 'number' ||
+    typeof image['height'] !== 'number'
+  ) {
+    return undefined
+  }
+  return {
+    type: 'image',
+    attachment: {
+      attachmentId: image['attachmentId'],
+      mediaType: image['mediaType'],
+      bytes: image['bytes'],
+      width: image['width'],
+      height: image['height'],
+      ...(typeof image['name'] === 'string' ? { name: image['name'] } : {}),
+    },
+  }
+}
+
 /**
  * `cherry_read`'s renderer: the snapshot as ONE text block (the established
  * shape every caller and test already reads), then one image block per part
@@ -2366,29 +2397,25 @@ function readRender(_args: unknown, value: unknown): ToolContentBlock[] {
   for (const message of value['messages']) {
     if (!isRecord(message) || !Array.isArray(message['parts'])) continue
     for (const part of message['parts']) {
-      if (!isRecord(part) || !isRecord(part['image'])) continue
-      const image = part['image']
-      if (
-        typeof image['attachmentId'] !== 'string' ||
-        typeof image['mediaType'] !== 'string' ||
-        typeof image['bytes'] !== 'number' ||
-        typeof image['width'] !== 'number' ||
-        typeof image['height'] !== 'number'
-      ) {
-        continue
-      }
-      blocks.push({
-        type: 'image',
-        attachment: {
-          attachmentId: image['attachmentId'],
-          mediaType: image['mediaType'],
-          bytes: image['bytes'],
-          width: image['width'],
-          height: image['height'],
-          ...(typeof image['name'] === 'string' ? { name: image['name'] } : {}),
-        },
-      })
+      if (!isRecord(part)) continue
+      const block = imageBlockOf(part['image'])
+      if (block !== undefined) blocks.push(block)
     }
+  }
+  return blocks
+}
+
+/**
+ * `cherry_agents`'s renderer: the listing as ONE text block, then an image
+ * block per agent whose `avatarImage` is a saved attachment.
+ */
+function agentsRender(_args: unknown, value: unknown): ToolContentBlock[] {
+  const blocks: ToolContentBlock[] = textBlock(JSON.stringify(value, null, 2))
+  if (!isRecord(value) || !Array.isArray(value['items'])) return blocks
+  for (const item of value['items']) {
+    if (!isRecord(item)) continue
+    const block = imageBlockOf(item['avatarImage'])
+    if (block !== undefined) blocks.push(block)
   }
   return blocks
 }
@@ -2948,6 +2975,12 @@ export class CherryToolEngine {
    * must not be kept alive by the answer it once gave.
    */
   readonly #tasksUnsupported = new WeakSet<DeviceConnection>()
+  /**
+   * Methods answered `-32601` (never registered) on a connection. Kept apart
+   * from `#tasksUnsupported`: `-32601` is a fact about ONE method, not the
+   * whole `agent.tasks.*` face, and a desktop may serve only part of it.
+   */
+  readonly #tasksMissingMethods = new WeakMap<DeviceConnection, Set<string>>()
 
   /**
    * Connections already told that their operator's `defaultModel` cannot be
@@ -3833,6 +3866,79 @@ export class CherryToolEngine {
   }
 
   /**
+   * Attach one avatar image per agent that advertises a descriptor
+   * (`agentAvatarsVersion: 1`). Each item is REPLACED by a copy carrying
+   * `avatarImage`; a failed avatar degrades that one item, never the listing,
+   * and a budget-topped one says `{ omitted: 'cap' }`.
+   */
+  async #attachAgentAvatars(
+    connection: DeviceConnection,
+    items: Record<string, unknown>[],
+    images: ReadImageBudget,
+  ): Promise<void> {
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index]!
+      const avatar = item['avatar']
+      if (!isRecord(avatar)) continue
+      const set = (avatarImage: Record<string, unknown>): void => {
+        items[index] = { ...item, avatarImage }
+      }
+      const digest = optionalString(avatar['lightDigest'])
+      const declaredType = optionalString(avatar['mediaType'])
+      if (digest === undefined || (declaredType !== 'image/png' && declaredType !== 'image/webp')) {
+        set({ unavailable: 'avatar descriptor is malformed' })
+        continue
+      }
+      if (images.images >= images.maxImages) {
+        set({ omitted: 'cap' })
+        continue
+      }
+      try {
+        const result = (await connection.rpc.request('agent.avatars.read', { digest })) as Record<string, unknown>
+        if (result['digest'] !== digest) {
+          throw new Error('avatar response digest does not match the request')
+        }
+        if (result['mediaType'] !== declaredType) {
+          throw new Error('avatar response media type does not match the descriptor')
+        }
+        const dataBase64 = optionalString(result['dataBase64'])
+        if (dataBase64 === undefined) throw new Error('avatar response carried no data')
+        const bytes = Buffer.from(dataBase64, 'base64')
+        if (result['byteLength'] !== bytes.length) {
+          throw new Error('avatar response byteLength does not match its bytes')
+        }
+        if (createHash('sha256').update(bytes).digest('hex') !== digest) {
+          throw new Error('avatar bytes do not match the advertised digest')
+        }
+        if (bytes.length > images.maxImageBytes || images.bytes + bytes.length > images.maxBytes) {
+          set({ omitted: 'cap' })
+          continue
+        }
+        const agentId = optionalString(item['agentId'])
+        const saved = await images.attachments.saveImage({
+          data: bytes,
+          mediaType: declaredType,
+          ...(agentId === undefined
+            ? {}
+            : { name: `${agentId}.${declaredType === 'image/webp' ? 'webp' : 'png'}` }),
+        })
+        images.images += 1
+        images.bytes += bytes.length
+        set({
+          attachmentId: saved.attachmentId,
+          mediaType: saved.mediaType,
+          bytes: saved.bytes,
+          width: saved.width,
+          height: saved.height,
+          ...(saved.name === undefined ? {} : { name: saved.name }),
+        })
+      } catch (error) {
+        set({ unavailable: unavailableReason(error) })
+      }
+    }
+  }
+
+  /**
    * The `agent.models.list` walk, shared by `cherry_models` and
    * {@link CherryToolEngine.listModels} (#426).
    *
@@ -4084,11 +4190,23 @@ export class CherryToolEngine {
         'out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the ' +
         'stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same ' +
         'tool, device and filters to continue from that stop point (`limit` then bounds the next ' +
-        'answer).',
+        'answer). With `includeAvatars: true`, each agent\'s light avatar is fetched, verified and ' +
+        'returned as an image block beside the listing (the desktop must advertise ' +
+        '`agentAvatarsVersion`, this deployment needs a host attachment service and an ' +
+        'image-capable route; a failed avatar degrades to `avatarImage: { unavailable }`, a ' +
+        'budget-topped one to `{ omitted: "cap" }`).',
       parameters: {
         type: 'object',
         properties: {
           device: { type: 'string', description: 'Device selector: exact deviceId, or a unique prefix of a deviceId or display name.' },
+          includeAvatars: {
+            type: 'boolean',
+            description:
+              'Default false. Fetch each agent\'s light avatar and return it as an image block. ' +
+              'Needs the desktop\'s `agentAvatarsVersion` capability, a host attachment service and ' +
+              'a route that declares image input (same gate as `cherry_read`\'s `includeImages`). ' +
+              'At most 4 images / 8 MiB per call.',
+          },
           limit: {
             type: 'integer',
             description: `Maximum number of agents to return in total across pages ${AGGREGATE_LIMIT_BOUNDS}.`,
@@ -4098,18 +4216,44 @@ export class CherryToolEngine {
         required: ['device'],
         additionalProperties: false,
       },
-      execute: async (args) => {
+      execute: async (args, exec) => {
+        const includeAvatars = args['includeAvatars'] === true
+        let images: ReadImageBudget | undefined
+        if (includeAvatars) {
+          const attachments = this.#deps.attachments?.()
+          if (attachments === undefined) {
+            return {
+              error: 'unsupported',
+              message:
+                'this deployment has no host attachment service, so cherry_agents cannot turn ' +
+                'agent avatars into image blocks; call cherry_agents without includeAvatars to ' +
+                'list the agents',
+            }
+          }
+          images = this.#imageBudget(attachments)
+          await this.#assertImageCapableRoute(exec)
+        }
         const resolved = await this.#linkOr(requiredString(args, 'device'))
         if (resolved.link === undefined) return resolved.verdict
         const { connection, record } = resolved.link
+        if (images !== undefined && connection.limits.avatars !== 1) {
+          return {
+            error: 'unsupported',
+            message:
+              'this desktop does not advertise agent avatars (agentAvatarsVersion); call ' +
+              'cherry_agents without includeAvatars to list the agents',
+          }
+        }
         const binding: ListResumeBinding = { method: 'agent.agents.list', deviceId: record.deviceId, params: {} }
         const resume = this.#listResume(args['cursor'], binding)
         const page = await this.#walkAgents(connection, {
           limit: aggregateLimit(args['limit']),
           ...(resume === undefined ? {} : { resume }),
         })
+        if (images !== undefined) await this.#attachAgentAvatars(connection, page.items, images)
         return this.#listPage(page, binding)
       },
+      render: agentsRender,
     })
   }
 
@@ -4241,8 +4385,8 @@ export class CherryToolEngine {
     return defineCherryTool({
       name: 'cherry_sessions',
       description:
-        'List an agent\'s sessions, optionally filtered by workspace. The `agentId` and ' +
-        '`workspaceId` filters pass straight through to the peer. Paginated: `limit` bounds ' +
+        'List an agent\'s sessions, optionally filtered by workspace or task. The `agentId`, ' +
+        '`workspaceId` and `taskId` filters pass straight through to the peer. Paginated: `limit` bounds ' +
         'the TOTAL across pages (default 100, max 1000) and is aggregated internally. ' +
         'A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran ' +
         'out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the ' +
@@ -4255,6 +4399,7 @@ export class CherryToolEngine {
           device: { type: 'string', description: 'Device selector: exact deviceId, or a unique prefix of a deviceId or display name.' },
           agentId: { type: 'string', description: 'Only sessions of this agent.' },
           workspaceId: { type: 'string', description: 'Only sessions in this registered workspace.' },
+          taskId: { type: 'string', description: 'Only sessions linked to this scheduled task.' },
           limit: {
             type: 'integer',
             description: `Maximum number of sessions to return in total across pages ${AGGREGATE_LIMIT_BOUNDS}.`,
@@ -4270,6 +4415,7 @@ export class CherryToolEngine {
         const { connection, record } = resolved.link
         const agentId = optionalString(args['agentId'])
         const workspaceId = optionalString(args['workspaceId'])
+        const taskId = optionalString(args['taskId'])
         // Filter passthrough: the params carry the caller's filters verbatim,
         // and `#aggregate` adds only `limit`/`cursor`. The SAME object is the
         // token's binding, so a replay with other filters cannot read another
@@ -4277,6 +4423,7 @@ export class CherryToolEngine {
         const params = {
           ...(agentId === undefined ? {} : { agentId }),
           ...(workspaceId === undefined ? {} : { workspaceId }),
+          ...(taskId === undefined ? {} : { taskId }),
         }
         const binding: ListResumeBinding = { method: 'agent.sessions.list', deviceId: record.deviceId, params }
         const resume = this.#listResume(args['cursor'], binding)
@@ -4303,16 +4450,17 @@ export class CherryToolEngine {
    * five handlers from 2.2.1 onward, but there is no hello capability bit for
    * them — so support cannot be negotiated, only discovered (ADR-0001). Two
    * shapes are that verdict: a cursorless, first-page `agent.tasks.list`
-   * answering `NOT_FOUND` / `UPGRADE_REQUIRED`, and `-32601` from ANY of the four
-   * actions (a peer that never registered the methods has no `data` to classify,
-   * see `isMethodNotFound`). Either one answers `unsupported` until this
-   * connection reports `offline` / `identity-mismatch` — the pool REUSES the
-   * instance across a reconnect, so the reset is explicit in `#watchConnection`,
-   * not a side effect of a new object (#383). A `NOT_FOUND` carrying a cursor is
-   * NOT a probe verdict — a stale position on a peer that does serve tasks
-   * answers the same code — so it stays an ordinary failure; `-32601` latches on
-   * ANY page, because a method that was never registered is absent at every
-   * offset.
+   * answering `NOT_FOUND` / `UPGRADE_REQUIRED` latches the WHOLE face, and
+   * `-32601` from any of the four actions latches ONLY that method (a peer that
+   * never registered it has no `data` to classify, see `isMethodNotFound`; a
+   * partially registered face keeps the rest, #469). Both answer `unsupported`
+   * until this connection reports `offline` / `identity-mismatch` — the pool
+   * REUSES the instance across a reconnect, so the reset is explicit in
+   * `#watchConnection`, not a side effect of a new object (#383). A `NOT_FOUND`
+   * carrying a cursor is NOT a probe verdict — a stale position on a peer that
+   * does serve tasks answers the same code — so it stays an ordinary failure;
+   * `-32601` latches on ANY page, because a method that was never registered is
+   * absent at every offset.
    *
    * The prompt of a task is returned as the peer stored it: `{text}` inline, or
    * a `{ref}` this face does NOT resolve — the protocol serves its bytes through
@@ -4375,6 +4523,10 @@ export class CherryToolEngine {
         if (resolved.link === undefined) return resolved.verdict
         const { connection, record } = resolved.link
         if (this.#tasksUnsupported.has(connection)) return this.#tasksUnsupportedVerdict()
+        const method = this.#taskActionMethod(action)
+        if (this.#tasksMissingMethods.get(connection)?.has(method) === true) {
+          return this.#taskMethodUnsupportedVerdict(method)
+        }
         try {
           return await this.#tasksAction(connection, record.deviceId, action, args)
         } catch (error) {
@@ -4382,11 +4534,36 @@ export class CherryToolEngine {
           // action asked for it: `json-rpc-2.0` answers `-32601` with no `data`,
           // so no `reason` exists for the probe below to read (#381 review).
           if (!isMethodNotFound(error)) throw error
-          this.#tasksUnsupported.add(connection)
-          return this.#tasksUnsupportedVerdict()
+          // A PARTIAL face is legal: latch only the method that answered so,
+          // and leave the rest of `agent.tasks.*` servicing (#469).
+          let missing = this.#tasksMissingMethods.get(connection)
+          if (missing === undefined) {
+            missing = new Set()
+            this.#tasksMissingMethods.set(connection, missing)
+          }
+          missing.add(method)
+          return this.#taskMethodUnsupportedVerdict(method)
         }
       },
     })
+  }
+
+  /** The wire method behind each `cherry_tasks` action. */
+  #taskActionMethod(action: string): string {
+    if (action === 'get') return 'agent.tasks.get'
+    if (action === 'runs') return 'agent.tasks.runs.list'
+    if (action === 'run') return 'agent.tasks.runs.get'
+    return 'agent.tasks.list'
+  }
+
+  /** The verdict for ONE unregistered method (the face may still serve others). */
+  #taskMethodUnsupportedVerdict(method: string): Record<string, unknown> {
+    return {
+      error: 'unsupported',
+      message:
+        `this desktop does not serve ${method} (agent.tasks.*); it needs ` +
+        'Cherry Studio 2.2.1 or newer',
+    } satisfies Record<string, unknown>
   }
 
   /** The four actions, with the capability verdict already ruled out. */
@@ -4497,17 +4674,17 @@ export class CherryToolEngine {
    * `agent.tasks.list` is refused as missing, else `undefined` so the caller
    * rethrows.
    *
-   * The `-32601` arm is handled one level up, in the action wrapper: a peer that
-   * never registered the method says so for EVERY action, and with no `data` at
-   * all.
+   * The `-32601` arm is handled one level up, in the action wrapper, and latches
+   * ONLY that method: a peer may register part of the face (#469).
    *
    * `UPGRADE_REQUIRED` is read HERE and nowhere else. On `get` / `runs` / `run` it
    * is a refusal of that call — the App's own `RemoteAgentScope.ts:530` (v0.5.5)
    * shows a task method can answer it while the face works — so turning it into
    * `unsupported` there would hide a serving peer. The five handlers are
    * registered in ONE block on the desktop (`agentHandlers.ts:71-79`, v2.2.2),
-   * which is why `-32601` from any of them is a verdict about the whole face.
-   * Both citations name their tag because neither clone sits on it.
+   * so a cursorless list answering `NOT_FOUND` / `UPGRADE_REQUIRED` still means
+   * the whole face is absent. The citation names its tag because the clone does
+   * not sit on it.
    */
   #tasksProbeVerdict(
     connection: DeviceConnection,
@@ -4757,11 +4934,23 @@ export class CherryToolEngine {
     // The paged-summaries dialect (issue #105) from the ONE helper both message
     // faces share: `partsMode` only for a peer whose hello advertised it.
     const messageList = messageListRequest(connection)
+    let userTurnCount: number | undefined
+    let firstPage = true
     const page = await this.#aggregate(
       connection,
       'agent.messages.list',
       { sessionId, historyRevision, ...messageList.params },
-      (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
+      (result) => {
+        // FIRST PAGE only, per the protocol: `userTurnCount` rides the page that
+        // starts the walk. A later page carrying it must NOT be adopted when
+        // the first page omitted it (spec §6.6, D11).
+        if (firstPage) {
+          firstPage = false
+          const count = result['userTurnCount']
+          if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) userTurnCount = count
+        }
+        return { ...arrayOf(result['items']), nextCursor: result['nextCursor'] }
+      },
       {
         limit,
         safetyBound: MAX_AGGREGATE_LIMIT,
@@ -4850,6 +5039,7 @@ export class CherryToolEngine {
       //    `deadline` stop is a WAIT face's reason — `cherry_read` carries no
       //    deadline — so it is never this literal's.
       ...(truncated && resumeToken !== undefined ? { messagesResumeCursor: resumeToken } : {}),
+      ...(userTurnCount === undefined ? {} : { userTurnCount }),
     }
   }
 
@@ -8586,6 +8776,7 @@ export class CherryToolEngine {
       // per connection GENERATION, and the reconnect reuses this very instance,
       // so nothing else would ever clear it (#381 review).
       this.#tasksUnsupported.delete(connection)
+      this.#tasksMissingMethods.delete(connection)
       // A plain `offline` keeps the remembered command bodies: see `#forgetDevice`.
       this.#forgetDevice(deviceId, { dropCommandBodies: state === 'identity-mismatch' })
     })

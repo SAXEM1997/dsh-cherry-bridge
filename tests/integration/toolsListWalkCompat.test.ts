@@ -238,6 +238,49 @@ describe('issue #11 T1: the legal empty pin→entity transition page', () => {
   })
 })
 
+describe('issue #469 T9: the taskId session filter', () => {
+  it('T9a passes taskId through and returns only the linked sessions', async () => {
+    const fixture = sessions(4).map((session, index) => ({
+      ...session,
+      taskId: index === 0 ? 'task-00' : index === 1 ? 'task-00' : index === 2 ? 'task-01' : undefined,
+    }))
+    const rig = await makeRig({ agent: { sessions: fixture } })
+
+    const filtered = (await rig.call('cherry_sessions', { device: 'dev-A', taskId: 'task-00' })) as {
+      items: Array<{ sessionId: string }>
+      truncated: boolean
+    }
+    expect(filtered.items.map((session) => session.sessionId)).toEqual(['s-00', 's-01'])
+    expect(filtered.truncated).toBe(false)
+    expect(rig.fake.readCallsFor('agent.sessions.list').at(-1)!['taskId']).toBe('task-00')
+
+    const all = (await rig.call('cherry_sessions', { device: 'dev-A' })) as { items: unknown[] }
+    expect(all.items).toHaveLength(4)
+  })
+
+  it('T9b the taskId filter is part of the resume binding', async () => {
+    const fixture = sessions(20).map((session) => ({ ...session, taskId: 'task-00' }))
+    const rig = await makeRig({ agent: { sessions: fixture } })
+
+    const first = (await rig.call('cherry_sessions', { device: 'dev-A', taskId: 'task-00', limit: 1 })) as {
+      items: Array<{ sessionId: string }>
+      truncated: boolean
+      resumeCursor?: string
+    }
+    expect(first.truncated).toBe(true)
+    expect(first.items).toHaveLength(1)
+    expect(first.resumeCursor).toMatch(/^list:v2:s:/)
+
+    const before = rig.fake.readCallsFor('agent.sessions.list').length
+    const error = await rejectionOf(
+      rig.call('cherry_sessions', { device: 'dev-A', taskId: 'task-01', cursor: first.resumeCursor }),
+    )
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('different filter set')
+    expect(rig.fake.readCallsFor('agent.sessions.list')).toHaveLength(before)
+  })
+})
+
 describe('issue #11 T2: a short mid-walk page (upstream byte budget)', () => {
   it('T2 completes the walk when a page returns fewer items than requested with a cursor', async () => {
     // #21854's byte budget replaces the count-only page on upstream main, so a

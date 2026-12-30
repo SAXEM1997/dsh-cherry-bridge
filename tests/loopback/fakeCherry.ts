@@ -148,6 +148,13 @@ export interface FakeCherryOptions {
   endpoints?: FakeEndpointsOptions
   /** Token lifetime handed out by authenticate/refresh (default 600_000). */
   tokenTtlMs?: number
+  /**
+   * The desktop's clock, offset from this process's (ms; positive = the desktop
+   * is ahead). Applied to `connection.ping.serverTime` and to `#issueToken()`'s
+   * `expiresAt`, so a client that schedules refresh from its OWN clock lands
+   * late (or early) while one that learns the offset from the pong stays right.
+   */
+  serverClockOffsetMs?: number
   /** Every `connection.authenticate` fails with this protocol failure. */
   authenticateFailure?: FakeFailure
   /**
@@ -347,6 +354,12 @@ export interface FakeAgentOptions {
    */
   withoutTaskMethods?: boolean
   /**
+   * Answer just these `agent.tasks.*` methods with `-32601` (no `data`), like a
+   * desktop whose handler table registered only part of the face. Added with
+   * Cherry Studio 2.2.12's per-method latch (#469).
+   */
+  missingTaskMethods?: string[]
+  /**
    * Make `agent.sessions.create` refuse the 2.2.5 `model` with
    * `MODEL_UNAVAILABLE` (#421) when it names this provider/model pair.
    */
@@ -372,6 +385,16 @@ export interface FakeAgentOptions {
    * is refused with a `checkpoint` descriptor ("cursor ahead of watermark").
    */
   watermark?: number
+  /**
+   * Rewrites the replay descriptor the fake is about to return (spec §6.3).
+   * Lets a test hand the client a descriptor that disagrees with the requested
+   * cursor or with the session — a peer bug the client must refuse BEFORE
+   * `agent.subscriptions.activate`.
+   */
+  overrideReplayDescriptor?: (descriptor: {
+    fromCursor: AgentCursor
+    highWatermark: AgentCursor
+  }) => { fromCursor: AgentCursor; highWatermark: AgentCursor }
   /**
    * Oldest seq still retained by the replay window. A requested cursor older
    * than `firstRetainedSeq - 1` is refused with a `checkpoint` descriptor
@@ -457,6 +480,15 @@ export interface FakeAgentOptions {
    * the real peer.
    */
   messages?: FakeMessageRecord[]
+  /** `agent.messages.list` first-page `userTurnCount` (absent when unset). */
+  userTurnCount?: number
+  /**
+   * `agent.messages.list` `userTurnCount` attached to LATER pages only (a peer
+   * violating the "first page only" convention, #469 review).
+   */
+  userTurnCountLate?: number
+  /** Bytes served by `agent.avatars.read`, keyed by digest (absent digest → NOT_FOUND). */
+  avatars?: Record<string, { mediaType: 'image/webp' | 'image/png'; bytes: Uint8Array }>
   /**
    * Page size the read faces use when a request omits `limit` (the real peer's
    * `DEFAULT_PAGE` is 20). Every reply is clamped to `remoteLimits.pageItems`
@@ -780,6 +812,8 @@ export interface FakeAgentRecord {
   name: string
   emoji?: string
   model?: { modelId: string; providerId: string; name: string } | null
+  /** The 2.2.12 avatar descriptor, passed through by `agent.agents.list`. */
+  avatar?: { mediaType: 'image/webp' | 'image/png'; lightDigest: string; darkDigest?: string }
 }
 
 /** One registered workspace as `agent.workspaces.list` serves it. */
@@ -802,6 +836,8 @@ export interface FakeSessionRecord {
   historyRevision: string
   updatedAt?: string
   activeExecutionId?: string
+  /** The scheduled task this session is linked to (list filter, 2.2.12). */
+  taskId?: string
 }
 
 /**
@@ -1227,6 +1263,8 @@ export class FakeCherry {
   #readCalls: Array<{ method: string; params: Record<string, unknown> }> = []
   /** One-shot read-face failures, consumed by the first matching call. */
   #readFailNext: Map<string, FakeFailure>
+  /** FIFO one-shot READ failures; see queueReadFailures. */
+  #readFailureQueues = new Map<string, FakeFailure[]>()
   /** Parts-list calls served, and the one-shot refusal after N of them (#310). */
   #partsListCalls = 0
   #partsListFailureAfter: { count: number; failure: FakeFailure } | undefined
@@ -2076,6 +2114,18 @@ export class FakeCherry {
   }
 
   /**
+   * Queue a FIFO of one-shot failures for a READ method (spec §6.4): each
+   * `agent.content.read` consumes the head, then serves normally. Unlike
+   * `failNext` (one entry, replaced by a second call), this lets a retry test
+   * script two refusals followed by a success.
+   */
+  queueReadFailures(method: string, ...failures: FakeFailure[]): void {
+    const queue = this.#readFailureQueues.get(method) ?? []
+    queue.push(...failures)
+    this.#readFailureQueues.set(method, queue)
+  }
+
+  /**
    * Corrupt one `{ref}` content: the stored bytes are replaced while the
    * digest the pin ADVERTISED stays as it was. A caller that trusts the bytes
    * without verifying sha256 therefore accepts corrupted text; a caller that
@@ -2922,7 +2972,10 @@ export class FakeCherry {
         // (RemoteConnection.ts:111-114). Answering an un-greeted socket here was
         // the last divergence of this class in the fake (issue #192).
         this.#requireHello(live)
-        return { nonce: params['nonce'], serverTime: new Date().toISOString() }
+        return {
+          nonce: params['nonce'],
+          serverTime: new Date(Date.now() + (this.#options.serverClockOffsetMs ?? 0)).toISOString(),
+        }
       case 'pairing.claim':
         return this.#handlePairingClaim(params, live)
       case 'pairing.get':
@@ -2940,6 +2993,7 @@ export class FakeCherry {
       case 'agent.messages.list':
       case 'agent.parts.list':
       case 'agent.content.read':
+      case 'agent.avatars.read':
       case 'agent.tasks.list':
       case 'agent.tasks.get':
       case 'agent.tasks.runs.list':
@@ -3261,7 +3315,7 @@ export class FakeCherry {
   }
 
   #issueToken(): IssuedToken {
-    const at = Date.now()
+    const at = Date.now() + (this.#options.serverClockOffsetMs ?? 0)
     const issued: IssuedToken = {
       token: `tok-${randomUUID()}`,
       at,
@@ -3440,11 +3494,12 @@ export class FakeCherry {
       this.#checkpointCursorBySubscription.set(subscriptionId, cursor)
       this.#subscriptionPhases.push('prepared')
       this.#subscribeCalls.push({ sessionId, cursor, mode: 'replay', subscriptionId })
+      const descriptor = { fromCursor: cursor, highWatermark: this.cursorFor(sessionId) }
+      const final = this.#agent().overrideReplayDescriptor?.(descriptor) ?? descriptor
       return {
         subscriptionId,
         mode: 'replay',
-        fromCursor: cursor,
-        highWatermark: this.cursorFor(sessionId),
+        ...final,
         leaseExpiresAt: new Date(Date.now() + (this.#agent().checkpointMs ?? remoteLimits.checkpointMs)).toISOString(),
       }
     }
@@ -3790,6 +3845,8 @@ export class FakeCherry {
     this.#readCalls.push({ method, params })
     const always = this.#agent().failAlways?.[method]
     if (always !== undefined) throw new FakeRpcError(always)
+    const queued = this.#readFailureQueues.get(method)?.shift()
+    if (queued !== undefined) throw new FakeRpcError(queued)
     const once = this.#readFailNext.get(method)
     if (once !== undefined) {
       this.#readFailNext.delete(method)
@@ -3800,6 +3857,9 @@ export class FakeCherry {
     // `data` — not a structured `NOT_FOUND`. Modelled exactly, because the
     // difference is what the client's probe has to recognise.
     if (method.startsWith('agent.tasks.') && this.#agent().withoutTaskMethods === true) {
+      throw new FakeMethodNotFoundError(method)
+    }
+    if (method.startsWith('agent.tasks.') && (this.#agent().missingTaskMethods ?? []).includes(method)) {
       throw new FakeMethodNotFoundError(method)
     }
     if (method === 'agent.tasks.list') {
@@ -3873,6 +3933,17 @@ export class FakeCherry {
       const entry = this.#nextScriptedPage(method)
       if (entry !== undefined) return entry(params)
     }
+    if (method === 'agent.avatars.read') {
+      const digest = String(params['digest'] ?? '')
+      const avatar = this.#agent().avatars?.[digest]
+      if (avatar === undefined) throw new FakeRpcError({ reason: 'NOT_FOUND', message: 'Avatar not found' })
+      return {
+        digest,
+        mediaType: avatar.mediaType,
+        dataBase64: Buffer.from(avatar.bytes).toString('base64'),
+        byteLength: avatar.bytes.length,
+      }
+    }
     switch (method) {
       case 'agent.agents.list':
         return this.#page(
@@ -3882,6 +3953,7 @@ export class FakeCherry {
             name: agent.name,
             ...(agent.emoji === undefined ? {} : { emoji: agent.emoji }),
             model: agent.model ?? null,
+            ...(agent.avatar === undefined ? {} : { avatar: agent.avatar }),
           })),
           params,
         )
@@ -3898,10 +3970,12 @@ export class FakeCherry {
       case 'agent.sessions.list': {
         const agentId = params['agentId'] as string | undefined
         const workspaceId = params['workspaceId'] as string | undefined
+        const taskId = params['taskId'] as string | undefined
         const items = (this.#agent().sessions ?? []).filter(
           (session) =>
             (agentId === undefined || session.agentId === agentId) &&
-            (workspaceId === undefined || session.workspaceId === workspaceId),
+            (workspaceId === undefined || session.workspaceId === workspaceId) &&
+            (taskId === undefined || session.taskId === taskId),
         )
         return this.#page(method, items.map((session) => this.#sessionSummary(session)), params)
       }
@@ -4002,6 +4076,14 @@ export class FakeCherry {
     }
     const page = this.#page(method, messages, params, this.#agent().maxMessagePageSize)
     this.#servedMessageRows.push(...page.items.map((row) => ({ ...row })))
+    const userTurnCount = this.#agent().userTurnCount
+    if (params['cursor'] === undefined && userTurnCount !== undefined) {
+      return { ...page, userTurnCount }
+    }
+    const lateTurnCount = this.#agent().userTurnCountLate
+    if (params['cursor'] !== undefined && lateTurnCount !== undefined) {
+      return { ...page, userTurnCount: lateTurnCount }
+    }
     return page
   }
 

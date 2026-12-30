@@ -140,6 +140,14 @@ export interface EffectiveLimits {
    * surfacing a wire-level CONFLICT.
    */
   interactionForms?: number
+  /**
+   * The peer's hello-advertised `agentAvatarsVersion` (protocol 0.14.0),
+   * stored BESIDE the limits for the same reason as `messageSummaries`: absent
+   * through desktop 2.2.9, `1` from 2.2.10 on. ABSENT, never defaulted — a
+   * peer without it does not serve `agent.avatars.read`, and the tool must say
+   * so instead of surfacing a wire-level NOT_FOUND.
+   */
+  avatars?: number
 }
 
 /**
@@ -438,6 +446,42 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 10_000
 const DEFAULT_PROTOCOL_VERSIONS: readonly number[] = [1]
 
 /**
+ * Token-refresh timing, copied from the protocol and the official client rather
+ * than invented here: `remoteLimits.tokenMs` is the default 10-minute lifetime,
+ * and Cherry Studio App's `DesktopSession.ts` (`REFRESH_MARGIN_MS`,
+ * `MIN_REFRESH_DELAY_MS`) refreshes before expiry and never loops faster than
+ * 30 s on a token that already looks spent.
+ */
+export const TOKEN_TTL_MS = 600_000
+export const TOKEN_REFRESH_MARGIN_MS = 60_000
+export const MIN_REFRESH_DELAY_MS = 30_000
+/** A newly measured offset this far from the current one re-arms the schedule. */
+export const CLOCK_OFFSET_CHANGE_MS = 5_000
+
+/**
+ * Delay until the next `connection.refresh`, measured against the DESKTOP's
+ * clock. `expiresAt` is issued by the peer in its own clock; `clockOffsetMs`
+ * (`serverTime - local now`, learned from `connection.ping`) converts it to the
+ * local one. A 10-minute token refreshes `refreshGraceMs` (30 s) before expiry;
+ * a shorter token keeps the same relative lead, at least 1 ms. A token that is
+ * already spent (a desktop clock far ahead, or a long-past expiry) waits the
+ * 30 s floor — the old `max(ttl - lead, 1)` turned that case into a 1 ms loop.
+ * An unparseable expiry falls back to the protocol TTL minus the margin.
+ */
+export function refreshDelayMs(
+  expiresAt: number,
+  now: number,
+  clockOffsetMs: number,
+  refreshGraceMs: number,
+): number {
+  const remaining = expiresAt - (now + clockOffsetMs)
+  if (!Number.isFinite(remaining)) return TOKEN_TTL_MS - TOKEN_REFRESH_MARGIN_MS
+  if (remaining <= 0) return MIN_REFRESH_DELAY_MS
+  const lead = Math.min(Math.max(Math.floor(remaining / 2), 1), refreshGraceMs)
+  return Math.max(remaining - lead, 1)
+}
+
+/**
  * How long the optional `connection.endpoints` enrichment (issue #143) may hold
  * up ONE handshake before the connection gives up on it.
  *
@@ -501,6 +545,41 @@ function rateLimitWaitMs(refusal: JsonRpcRequestError): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 0
   return Math.min(raw, RATE_LIMIT_MAX_WAIT_MS)
 }
+
+/**
+ * The App's content-read retry cadence (spec §6.4): after a transient refusal
+ * the read waits 50 ms, then 150 ms before the next attempt — three attempts
+ * in total. `retryAfterMs` from the peer lengthens a `RATE_LIMITED` wait, capped
+ * at {@link CONTENT_READ_RETRY_AFTER_MAX_MS}.
+ */
+const CONTENT_READ_RETRY_DELAYS_MS: readonly number[] = [50, 150]
+const CONTENT_READ_RETRY_AFTER_MAX_MS = 5_000
+
+/**
+ * How long to wait before retrying `agent.content.read` after `error`, or
+ * undefined when it is not a transient refusal. Only the three reasons the
+ * official client treats as retryable qualify, and a peer that says
+ * `details.retryable: false` is final — no retry.
+ */
+function contentReadRetryWaitMs(error: unknown, attempt: number): number | undefined {
+  if (!(error instanceof JsonRpcRequestError)) return undefined
+  const data = error.data
+  if (typeof data !== 'object' || data === null) return undefined
+  const record = data as Record<string, unknown>
+  const reason = record['reason']
+  if (reason !== 'RATE_LIMITED' && reason !== 'TOKEN_EXPIRED' && reason !== 'RESOURCE_EXHAUSTED') return undefined
+  const details = record['details']
+  if (typeof details === 'object' && details !== null && (details as Record<string, unknown>)['retryable'] === false) {
+    return undefined
+  }
+  const base = CONTENT_READ_RETRY_DELAYS_MS[attempt]
+  if (base === undefined) return undefined
+  if (reason !== 'RATE_LIMITED') return base
+  const raw = record['retryAfterMs']
+  const after =
+    typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.min(raw, CONTENT_READ_RETRY_AFTER_MAX_MS) : 0
+  return Math.max(base, after)
+}
 /**
  * The read methods whose transport loss may be replayed automatically.
  *
@@ -540,6 +619,7 @@ const RETRYABLE_READ_METHODS: ReadonlySet<string> = new Set([
   'agent.interactions.get',
   'agent.content.read',
   'agent.checkpoints.read',
+  'agent.avatars.read',
 ])
 
 /**
@@ -807,6 +887,8 @@ interface HelloResult {
   agentSessionModelSelection?: boolean
   /** The interaction-forms capability (issue #439), when advertised. */
   agentInteractionFormsVersion?: number
+  /** The agent-avatar capability (protocol 0.14.0), when advertised. */
+  agentAvatarsVersion?: number
 }
 
 interface AuthResult {
@@ -1122,6 +1204,11 @@ export class DeviceConnection {
   #cycle = defer<void>()
   #link: LiveLink | undefined
   #refreshFirstFailureAt: number | undefined
+  /** Measured `serverTime - local now`, from `connection.ping`; 0 until measured. */
+  #clockOffsetMs = 0
+  #clockOffsetMeasured = false
+  /** The one refresh call in flight — the timer and the reactive path share it. */
+  #refreshInFlight: Promise<void> | undefined
   #pendingPings = new Set<{ nonce: string; sentAt: number }>()
   /**
    * Upload-chunk acknowledgements in flight, keyed by the chunk's own
@@ -2355,6 +2442,9 @@ export class DeviceConnection {
       ...(typeof hello.agentInteractionFormsVersion === 'number'
         ? { interactionForms: hello.agentInteractionFormsVersion }
         : {}),
+      ...(typeof hello.agentAvatarsVersion === 'number'
+        ? { avatars: hello.agentAvatarsVersion }
+        : {}),
     }
 
     // Size the admission window from the peer's OWN concurrency budget now that
@@ -2560,8 +2650,16 @@ export class DeviceConnection {
     }
     const ping = { nonce: randomUUID(), sentAt: now }
     this.#pendingPings.add(ping)
-    void this.#houseCall<{ nonce: string }>(this.#link, 'connection.ping', { nonce: ping.nonce }, windowMs).then(
-      () => this.#pendingPings.delete(ping),
+    void this.#houseCall<{ nonce: string; serverTime?: unknown }>(
+      this.#link,
+      'connection.ping',
+      { nonce: ping.nonce },
+      windowMs,
+    ).then(
+      (answer) => {
+        this.#pendingPings.delete(ping)
+        this.#noteServerTime(answer.serverTime, epoch)
+      },
       (error: unknown) => {
         // Only a pong (or a dead channel) clears a pending ping: a timed-out
         // ping is silence evidence and must stay for the window to judge.
@@ -2573,14 +2671,66 @@ export class DeviceConnection {
     )
   }
 
-  /** Schedules the next refresh from the ACTUAL expiresAt (never hardcoded). */
+  /**
+   * Learn the desktop's clock offset from a pong (`serverTime` is the peer's
+   * own clock) and re-arm the refresh schedule when it moved materially. The
+   * schedule subtracts the offset, so a desktop whose clock runs ahead of ours
+   * would otherwise have its token expire late from our point of view — the
+   * App's `DesktopSession` handles the same field the same way.
+   */
+  #noteServerTime(serverTime: unknown, epoch: number): void {
+    if (epoch !== this.#epoch) return
+    if (typeof serverTime !== 'string') return
+    const serverMs = Date.parse(serverTime)
+    if (!Number.isFinite(serverMs)) return
+    // An unauthenticated link has no schedule to correct yet; a later ping
+    // after authenticate re-measures.
+    if (this.#token === undefined) return
+    const measured = serverMs - Date.now()
+    if (this.#clockOffsetMeasured && Math.abs(measured - this.#clockOffsetMs) < CLOCK_OFFSET_CHANGE_MS) return
+    this.#clockOffsetMeasured = true
+    this.#clockOffsetMs = measured
+    this.#scheduleRefresh(epoch)
+  }
+
+  /** Schedules the next refresh from the ACTUAL expiresAt, in the desktop's clock. */
   #scheduleRefresh(epoch: number): void {
     this.#clearTimer('refresh')
     if (this.#tokenExpiresAt === undefined) return
-    const ttl = this.#tokenExpiresAt - Date.now()
-    const lead = Math.min(Math.max(Math.floor(ttl / 2), 1), this.#refreshGraceMs)
-    const delay = Math.max(ttl - lead, 1)
-    this.#setTimer('refresh', setTimeout(() => void this.#refresh(epoch), delay))
+    const delay = refreshDelayMs(this.#tokenExpiresAt, Date.now(), this.#clockOffsetMs, this.#refreshGraceMs)
+    this.#setTimer('refresh', setTimeout(() => this.#runRefresh(epoch), delay))
+  }
+
+  /**
+   * One refresh at a time. The scheduled timer and a reactive `TOKEN_EXPIRED`
+   * can race; both go through here, and a second caller joins the first attempt
+   * instead of minting a second refresh (which could invalidate the token the
+   * first one just received).
+   */
+  #runRefresh(epoch: number): void {
+    if (this.#refreshInFlight !== undefined) return
+    const task = this.#refresh(epoch)
+      .catch(noop)
+      .finally(() => {
+        if (this.#refreshInFlight === task) this.#refreshInFlight = undefined
+      })
+    this.#refreshInFlight = task
+  }
+
+  /**
+   * React to a request refused because the token expired: refresh NOW rather
+   * than waiting for the schedule, without replaying the refused call (the App
+   * does the same in `DesktopSession.respond`). Never refreshes from a refresh
+   * or a handshake authenticate of its own, and never while a refresh is
+   * already running or a retry is pending.
+   */
+  #noteTokenExpired(error: unknown, method: string): void {
+    if (method === 'connection.refresh' || method === 'connection.authenticate') return
+    if (failureReason(error) !== 'TOKEN_EXPIRED') return
+    if (this.#state !== 'connected' || this.#token === undefined) return
+    if (this.#refreshInFlight !== undefined || this.#timers.has('refreshRetry')) return
+    this.#clearTimer('refresh')
+    this.#runRefresh(this.#epoch)
   }
 
   async #refresh(epoch: number): Promise<void> {
@@ -2609,7 +2759,7 @@ export class DeviceConnection {
       }
       this.#setTimer(
         'refreshRetry',
-        setTimeout(() => void this.#refresh(epoch), Math.max(1, Math.floor(this.#refreshGraceMs / 4))),
+        setTimeout(() => this.#runRefresh(epoch), Math.max(1, Math.floor(this.#refreshGraceMs / 4))),
       )
     }
   }
@@ -2698,7 +2848,12 @@ export class DeviceConnection {
    * pacing) while sharing the rpc layer's in-flight window.
    */
   #houseCall<T>(link: LiveLink, method: string, params: unknown, timeoutMs?: number): Promise<T> {
-    return link.client.request<T>(method, params, timeoutMs === undefined ? undefined : { timeoutMs })
+    const answer = link.client.request<T>(method, params, timeoutMs === undefined ? undefined : { timeoutMs })
+    if (method === 'connection.refresh' || method === 'connection.authenticate') return answer
+    return answer.catch((error: unknown) => {
+      this.#noteTokenExpired(error, method)
+      throw error
+    })
   }
 
   /**
@@ -2714,6 +2869,30 @@ export class DeviceConnection {
   #deadlinePassed(opts: JsonRpcRequestOptions | undefined): boolean {
     const remaining = this.#remainingMs(opts)
     return remaining !== undefined && remaining <= 0
+  }
+
+  /**
+   * Wait before retrying a transient content read (spec §6.4). The wait is
+   * charged to the caller's deadline: with a budget it is capped to what is
+   * left and the deadline is re-judged after it (`deadlineSpent` is captured
+   * BEFORE the timer, so an early timer cannot launder a spent budget into
+   * "ok" — the same race `clampedByDeadline` exists to avoid). A teardown
+   * during the wait reports `lost`: the caller's error was the peer's refusal,
+   * not ours to convert into a deadline.
+   */
+  async #waitForContentReadRetry(
+    waitMs: number,
+    opts: JsonRpcRequestOptions | undefined,
+  ): Promise<'ok' | 'deadline' | 'lost'> {
+    if (!this.#running || this.#state !== 'connected') return 'lost'
+    const remaining = this.#remainingMs(opts)
+    if (remaining !== undefined && remaining <= 0) return 'deadline'
+    const wait = Math.min(waitMs, remaining ?? Number.POSITIVE_INFINITY)
+    const deadlineSpent = remaining !== undefined && waitMs >= remaining
+    if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait))
+    if (!this.#running || this.#state !== 'connected') return 'lost'
+    if (deadlineSpent || this.#deadlinePassed(opts)) return 'deadline'
+    return 'ok'
   }
 
   /**
@@ -2758,22 +2937,43 @@ export class DeviceConnection {
     // `{device, state}` face this method promises. Re-judge the state AFTER the
     // wait; the checks below are ordered so the structured error always wins.
     await this.#limiter.acquire(method)
-    const link = this.#link
-    if (this.#state !== 'connected' || link === undefined) {
-      console.warn(`[cherry-remote] request "${method}" rejected: device ${this.record.deviceId} is ${this.#state}`)
-      throw new DeviceUnavailableError(this.record.deviceId, this.#state)
-    }
-    // The admission itself costs time (up to a whole rate window), so the
-    // deadline is re-judged after it, and only once the structured state error
-    // above has had its chance to win: issuing here would spend a request whose
-    // answer the caller has no budget left to use.
-    if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method)
-    try {
-      return await link.client.request<T>(method, params, opts)
-    } catch (error) {
-      const refusal = rateLimitRefusal(error)
-      if (refusal !== undefined) return await this.#replayAfterRateLimit(refusal, method, params, opts)
-      if (!this.#isTransportLoss(error)) throw error
+    // A content read may be attempted up to three times (spec §6.4); every
+    // other method takes exactly one pass. Each retry re-takes the pacing
+    // admission and re-judges the link state and the deadline, because the
+    // wait is a real arrival and a teardown during it must not be ridden.
+    for (let attempt = 0; ; attempt += 1) {
+      const link = this.#link
+      if (this.#state !== 'connected' || link === undefined) {
+        console.warn(`[cherry-remote] request "${method}" rejected: device ${this.record.deviceId} is ${this.#state}`)
+        throw new DeviceUnavailableError(this.record.deviceId, this.#state)
+      }
+      // The admission itself costs time (up to a whole rate window), so the
+      // deadline is re-judged after it, and only once the structured state error
+      // above has had its chance to win: issuing here would spend a request whose
+      // answer the caller has no budget left to use.
+      if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method)
+      try {
+        return await link.client.request<T>(method, params, opts)
+      } catch (error) {
+        // An expired token is refreshed in the background, but the caller's
+        // request still fails: replaying an arbitrary business call after a
+        // token swap is not our decision to make (a command would be unsafe).
+        this.#noteTokenExpired(error, method)
+        const contentWait = method === 'agent.content.read' ? contentReadRetryWaitMs(error, attempt) : undefined
+        if (contentWait !== undefined) {
+          const waited = await this.#waitForContentReadRetry(contentWait, opts)
+          if (waited === 'deadline') throw new RpcDeadlineExceededError(this.record.deviceId, method)
+          if (waited === 'lost') throw error
+          await this.#limiter.acquire(method)
+          continue
+        }
+        const refusal = rateLimitRefusal(error)
+        // A content read's RATE_LIMITED verdict belongs to the retry loop
+        // above alone: once the attempts are spent (or `retryable:false`), the
+        // verdict stands — the old extra replay must not make a fourth call.
+        if (method === 'agent.content.read' && refusal !== undefined) throw error
+        if (refusal !== undefined) return await this.#replayAfterRateLimit(refusal, method, params, opts)
+        if (!this.#isTransportLoss(error)) throw error
       // Reported with the state the request DIED in ('connected'): the
       // supervisor has not necessarily observed the loss yet, and naming the
       // stale state would send a caller looking for an offline device when the
@@ -2858,6 +3058,7 @@ export class DeviceConnection {
           throw lost
         }
         throw error
+      }
       }
     }
   }

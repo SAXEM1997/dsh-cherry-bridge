@@ -3342,6 +3342,24 @@ const DEFAULT_BACKOFF_MAX_MS = 6e4;
 const DEFAULT_REFRESH_GRACE_MS = 3e4;
 const DEFAULT_CONNECT_TIMEOUT_MS$1 = 1e4;
 const DEFAULT_PROTOCOL_VERSIONS = [1];
+const MIN_REFRESH_DELAY_MS = 3e4;
+/**
+* Delay until the next `connection.refresh`, measured against the DESKTOP's
+* clock. `expiresAt` is issued by the peer in its own clock; `clockOffsetMs`
+* (`serverTime - local now`, learned from `connection.ping`) converts it to the
+* local one. A 10-minute token refreshes `refreshGraceMs` (30 s) before expiry;
+* a shorter token keeps the same relative lead, at least 1 ms. A token that is
+* already spent (a desktop clock far ahead, or a long-past expiry) waits the
+* 30 s floor — the old `max(ttl - lead, 1)` turned that case into a 1 ms loop.
+* An unparseable expiry falls back to the protocol TTL minus the margin.
+*/
+function refreshDelayMs(expiresAt, now, clockOffsetMs, refreshGraceMs) {
+	const remaining = expiresAt - (now + clockOffsetMs);
+	if (!Number.isFinite(remaining)) return 54e4;
+	if (remaining <= 0) return MIN_REFRESH_DELAY_MS;
+	const lead = Math.min(Math.max(Math.floor(remaining / 2), 1), refreshGraceMs);
+	return Math.max(remaining - lead, 1);
+}
 /**
 * How long the optional `connection.endpoints` enrichment (issue #143) may hold
 * up ONE handshake before the connection gives up on it.
@@ -3397,6 +3415,35 @@ function rateLimitWaitMs(refusal) {
 	return Math.min(raw, RATE_LIMIT_MAX_WAIT_MS);
 }
 /**
+* The App's content-read retry cadence (spec §6.4): after a transient refusal
+* the read waits 50 ms, then 150 ms before the next attempt — three attempts
+* in total. `retryAfterMs` from the peer lengthens a `RATE_LIMITED` wait, capped
+* at {@link CONTENT_READ_RETRY_AFTER_MAX_MS}.
+*/
+const CONTENT_READ_RETRY_DELAYS_MS = [50, 150];
+const CONTENT_READ_RETRY_AFTER_MAX_MS = 5e3;
+/**
+* How long to wait before retrying `agent.content.read` after `error`, or
+* undefined when it is not a transient refusal. Only the three reasons the
+* official client treats as retryable qualify, and a peer that says
+* `details.retryable: false` is final — no retry.
+*/
+function contentReadRetryWaitMs(error, attempt) {
+	if (!(error instanceof JsonRpcRequestError)) return void 0;
+	const data = error.data;
+	if (typeof data !== "object" || data === null) return void 0;
+	const record = data;
+	const reason = record["reason"];
+	if (reason !== "RATE_LIMITED" && reason !== "TOKEN_EXPIRED" && reason !== "RESOURCE_EXHAUSTED") return void 0;
+	const details = record["details"];
+	if (typeof details === "object" && details !== null && details["retryable"] === false) return;
+	const base = CONTENT_READ_RETRY_DELAYS_MS[attempt];
+	if (base === void 0) return void 0;
+	if (reason !== "RATE_LIMITED") return base;
+	const raw = record["retryAfterMs"];
+	return Math.max(base, typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.min(raw, CONTENT_READ_RETRY_AFTER_MAX_MS) : 0);
+}
+/**
 * The read methods whose transport loss may be replayed automatically.
 *
 * Two entries are DEAD today and are kept deliberately, so a future call site
@@ -3434,7 +3481,8 @@ const RETRYABLE_READ_METHODS = /* @__PURE__ */ new Set([
 	"agent.interactions.list",
 	"agent.interactions.get",
 	"agent.content.read",
-	"agent.checkpoints.read"
+	"agent.checkpoints.read",
+	"agent.avatars.read"
 ]);
 /**
 * Second-level rate smoothing for business requests: admissions are paced at
@@ -3836,6 +3884,11 @@ var DeviceConnection = class {
 	#cycle = defer();
 	#link;
 	#refreshFirstFailureAt;
+	/** Measured `serverTime - local now`, from `connection.ping`; 0 until measured. */
+	#clockOffsetMs = 0;
+	#clockOffsetMeasured = false;
+	/** The one refresh call in flight — the timer and the reactive path share it. */
+	#refreshInFlight;
 	#pendingPings = /* @__PURE__ */ new Set();
 	/**
 	* Upload-chunk acknowledgements in flight, keyed by the chunk's own
@@ -4655,7 +4708,8 @@ var DeviceConnection = class {
 			...typeof hello.agentMessageSummariesVersion === "number" ? { messageSummaries: hello.agentMessageSummariesVersion } : {},
 			...typeof hello.agentUploadsVersion === "number" ? { uploads: hello.agentUploadsVersion } : {},
 			...hello.agentSessionModelSelection === true ? { modelSelection: true } : {},
-			...typeof hello.agentInteractionFormsVersion === "number" ? { interactionForms: hello.agentInteractionFormsVersion } : {}
+			...typeof hello.agentInteractionFormsVersion === "number" ? { interactionForms: hello.agentInteractionFormsVersion } : {},
+			...typeof hello.agentAvatarsVersion === "number" ? { avatars: hello.agentAvatarsVersion } : {}
 		};
 		link.client.updateMaxInFlight(businessWindowFor(this.#limits.inFlightRequests));
 		let auth;
@@ -4777,21 +4831,69 @@ var DeviceConnection = class {
 			sentAt: now
 		};
 		this.#pendingPings.add(ping);
-		this.#houseCall(this.#link, "connection.ping", { nonce: ping.nonce }, windowMs).then(() => this.#pendingPings.delete(ping), (error) => {
+		this.#houseCall(this.#link, "connection.ping", { nonce: ping.nonce }, windowMs).then((answer) => {
+			this.#pendingPings.delete(ping);
+			this.#noteServerTime(answer.serverTime, epoch);
+		}, (error) => {
 			if (isChannelClosedError(error)) {
 				this.#pendingPings.delete(ping);
 				this.#onLinkLost(epoch, "channel closed");
 			}
 		});
 	}
-	/** Schedules the next refresh from the ACTUAL expiresAt (never hardcoded). */
+	/**
+	* Learn the desktop's clock offset from a pong (`serverTime` is the peer's
+	* own clock) and re-arm the refresh schedule when it moved materially. The
+	* schedule subtracts the offset, so a desktop whose clock runs ahead of ours
+	* would otherwise have its token expire late from our point of view — the
+	* App's `DesktopSession` handles the same field the same way.
+	*/
+	#noteServerTime(serverTime, epoch) {
+		if (epoch !== this.#epoch) return;
+		if (typeof serverTime !== "string") return;
+		const serverMs = Date.parse(serverTime);
+		if (!Number.isFinite(serverMs)) return;
+		if (this.#token === void 0) return;
+		const measured = serverMs - Date.now();
+		if (this.#clockOffsetMeasured && Math.abs(measured - this.#clockOffsetMs) < 5e3) return;
+		this.#clockOffsetMeasured = true;
+		this.#clockOffsetMs = measured;
+		this.#scheduleRefresh(epoch);
+	}
+	/** Schedules the next refresh from the ACTUAL expiresAt, in the desktop's clock. */
 	#scheduleRefresh(epoch) {
 		this.#clearTimer("refresh");
 		if (this.#tokenExpiresAt === void 0) return;
-		const ttl = this.#tokenExpiresAt - Date.now();
-		const lead = Math.min(Math.max(Math.floor(ttl / 2), 1), this.#refreshGraceMs);
-		const delay = Math.max(ttl - lead, 1);
-		this.#setTimer("refresh", setTimeout(() => void this.#refresh(epoch), delay));
+		const delay = refreshDelayMs(this.#tokenExpiresAt, Date.now(), this.#clockOffsetMs, this.#refreshGraceMs);
+		this.#setTimer("refresh", setTimeout(() => this.#runRefresh(epoch), delay));
+	}
+	/**
+	* One refresh at a time. The scheduled timer and a reactive `TOKEN_EXPIRED`
+	* can race; both go through here, and a second caller joins the first attempt
+	* instead of minting a second refresh (which could invalidate the token the
+	* first one just received).
+	*/
+	#runRefresh(epoch) {
+		if (this.#refreshInFlight !== void 0) return;
+		const task = this.#refresh(epoch).catch(noop$1).finally(() => {
+			if (this.#refreshInFlight === task) this.#refreshInFlight = void 0;
+		});
+		this.#refreshInFlight = task;
+	}
+	/**
+	* React to a request refused because the token expired: refresh NOW rather
+	* than waiting for the schedule, without replaying the refused call (the App
+	* does the same in `DesktopSession.respond`). Never refreshes from a refresh
+	* or a handshake authenticate of its own, and never while a refresh is
+	* already running or a retry is pending.
+	*/
+	#noteTokenExpired(error, method) {
+		if (method === "connection.refresh" || method === "connection.authenticate") return;
+		if (failureReason(error) !== "TOKEN_EXPIRED") return;
+		if (this.#state !== "connected" || this.#token === void 0) return;
+		if (this.#refreshInFlight !== void 0 || this.#timers.has("refreshRetry")) return;
+		this.#clearTimer("refresh");
+		this.#runRefresh(this.#epoch);
 	}
 	async #refresh(epoch) {
 		const link = this.#link;
@@ -4812,7 +4914,7 @@ var DeviceConnection = class {
 				this.#loseLink(epoch, "refresh grace expired");
 				return;
 			}
-			this.#setTimer("refreshRetry", setTimeout(() => void this.#refresh(epoch), Math.max(1, Math.floor(this.#refreshGraceMs / 4))));
+			this.#setTimer("refreshRetry", setTimeout(() => this.#runRefresh(epoch), Math.max(1, Math.floor(this.#refreshGraceMs / 4))));
 		}
 	}
 	#onLinkLost(epoch, reason) {
@@ -4869,7 +4971,12 @@ var DeviceConnection = class {
 	* pacing) while sharing the rpc layer's in-flight window.
 	*/
 	#houseCall(link, method, params, timeoutMs) {
-		return link.client.request(method, params, timeoutMs === void 0 ? void 0 : { timeoutMs });
+		const answer = link.client.request(method, params, timeoutMs === void 0 ? void 0 : { timeoutMs });
+		if (method === "connection.refresh" || method === "connection.authenticate") return answer;
+		return answer.catch((error) => {
+			this.#noteTokenExpired(error, method);
+			throw error;
+		});
 	}
 	/**
 	* The remaining time this request may still spend, or undefined when it has no
@@ -4883,6 +4990,26 @@ var DeviceConnection = class {
 	#deadlinePassed(opts) {
 		const remaining = this.#remainingMs(opts);
 		return remaining !== void 0 && remaining <= 0;
+	}
+	/**
+	* Wait before retrying a transient content read (spec §6.4). The wait is
+	* charged to the caller's deadline: with a budget it is capped to what is
+	* left and the deadline is re-judged after it (`deadlineSpent` is captured
+	* BEFORE the timer, so an early timer cannot launder a spent budget into
+	* "ok" — the same race `clampedByDeadline` exists to avoid). A teardown
+	* during the wait reports `lost`: the caller's error was the peer's refusal,
+	* not ours to convert into a deadline.
+	*/
+	async #waitForContentReadRetry(waitMs, opts) {
+		if (!this.#running || this.#state !== "connected") return "lost";
+		const remaining = this.#remainingMs(opts);
+		if (remaining !== void 0 && remaining <= 0) return "deadline";
+		const wait = Math.min(waitMs, remaining ?? Number.POSITIVE_INFINITY);
+		const deadlineSpent = remaining !== void 0 && waitMs >= remaining;
+		if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+		if (!this.#running || this.#state !== "connected") return "lost";
+		if (deadlineSpent || this.#deadlinePassed(opts)) return "deadline";
+		return "ok";
 	}
 	/**
 	* Business request: offline fail-fast, then rate smoothing, then the rpc window.
@@ -4910,40 +5037,52 @@ var DeviceConnection = class {
 		}
 		if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method);
 		await this.#limiter.acquire(method);
-		const link = this.#link;
-		if (this.#state !== "connected" || link === void 0) {
-			console.warn(`[cherry-remote] request "${method}" rejected: device ${this.record.deviceId} is ${this.#state}`);
-			throw new DeviceUnavailableError(this.record.deviceId, this.#state);
-		}
-		if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method);
-		try {
-			return await link.client.request(method, params, opts);
-		} catch (error) {
-			const refusal = rateLimitRefusal(error);
-			if (refusal !== void 0) return await this.#replayAfterRateLimit(refusal, method, params, opts);
-			if (!this.#isTransportLoss(error)) throw error;
-			const lost = new TransportLostError(this.record.deviceId, "connected", method, { cause: error });
-			if (!RETRYABLE_READ_METHODS.has(method) || !this.#running) throw lost;
-			const remaining = this.#remainingMs(opts);
-			if (remaining !== void 0 && remaining <= 0) throw new RpcDeadlineExceededError(this.record.deviceId, method);
-			const { waitMs, deadlineCapped } = reconnectWait(remaining, this.#transportRetryWaitMs);
-			console.warn(`[cherry-remote] request "${method}" lost its link in flight (device ${this.record.deviceId}); waiting up to ${Math.round(waitMs)}ms for a reconnect to replay it`);
-			const waited = await this.#awaitReconnect(waitMs, link.client);
-			if (waited.kind === "abandoned") throw lost;
-			if (waited.kind === "expired") {
-				if (deadlineCapped) throw new RpcDeadlineExceededError(this.record.deviceId, method);
-				throw lost;
+		for (let attempt = 0;; attempt += 1) {
+			const link = this.#link;
+			if (this.#state !== "connected" || link === void 0) {
+				console.warn(`[cherry-remote] request "${method}" rejected: device ${this.record.deviceId} is ${this.#state}`);
+				throw new DeviceUnavailableError(this.record.deviceId, this.#state);
 			}
-			const reconnected = waited;
-			if (reconnected.epoch !== this.#epoch) throw lost;
-			await this.#limiter.acquire(method);
-			if (!this.#running || this.#state !== "connected") throw lost;
 			if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method);
 			try {
-				return await reconnected.client.request(method, params, opts);
+				return await link.client.request(method, params, opts);
 			} catch (error) {
-				if (this.#isTransportLoss(error) || DISPOSED_RE.test(String(error?.message ?? ""))) throw lost;
-				throw error;
+				this.#noteTokenExpired(error, method);
+				const contentWait = method === "agent.content.read" ? contentReadRetryWaitMs(error, attempt) : void 0;
+				if (contentWait !== void 0) {
+					const waited = await this.#waitForContentReadRetry(contentWait, opts);
+					if (waited === "deadline") throw new RpcDeadlineExceededError(this.record.deviceId, method);
+					if (waited === "lost") throw error;
+					await this.#limiter.acquire(method);
+					continue;
+				}
+				const refusal = rateLimitRefusal(error);
+				if (method === "agent.content.read" && refusal !== void 0) throw error;
+				if (refusal !== void 0) return await this.#replayAfterRateLimit(refusal, method, params, opts);
+				if (!this.#isTransportLoss(error)) throw error;
+				const lost = new TransportLostError(this.record.deviceId, "connected", method, { cause: error });
+				if (!RETRYABLE_READ_METHODS.has(method) || !this.#running) throw lost;
+				const remaining = this.#remainingMs(opts);
+				if (remaining !== void 0 && remaining <= 0) throw new RpcDeadlineExceededError(this.record.deviceId, method);
+				const { waitMs, deadlineCapped } = reconnectWait(remaining, this.#transportRetryWaitMs);
+				console.warn(`[cherry-remote] request "${method}" lost its link in flight (device ${this.record.deviceId}); waiting up to ${Math.round(waitMs)}ms for a reconnect to replay it`);
+				const waited = await this.#awaitReconnect(waitMs, link.client);
+				if (waited.kind === "abandoned") throw lost;
+				if (waited.kind === "expired") {
+					if (deadlineCapped) throw new RpcDeadlineExceededError(this.record.deviceId, method);
+					throw lost;
+				}
+				const reconnected = waited;
+				if (reconnected.epoch !== this.#epoch) throw lost;
+				await this.#limiter.acquire(method);
+				if (!this.#running || this.#state !== "connected") throw lost;
+				if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method);
+				try {
+					return await reconnected.client.request(method, params, opts);
+				} catch (error) {
+					if (this.#isTransportLoss(error) || DISPOSED_RE.test(String(error?.message ?? ""))) throw lost;
+					throw error;
+				}
 			}
 		}
 	}
@@ -5813,6 +5952,33 @@ function readCursor$1(value) {
 		seq
 	};
 }
+/**
+* The descriptor field that disagrees with what was asked or with itself, or
+* undefined when it is consistent (spec §6.3, the App's SessionSync check).
+* A replay descriptor is a promise about WHICH cursor the subscription starts
+* at (`fromCursor`) and HOW FAR the peer has pumped (`highWatermark`); a
+* descriptor that breaks either promise must be refused before `activate`,
+* never installed — activating a cursor the caller did not request silently
+* skips or duplicates history.
+*/
+function replayMismatch(fromCursor, highWatermark, requested, sessionId) {
+	if (fromCursor.sessionId !== sessionId) return "fromCursor.sessionId";
+	if (highWatermark.sessionId !== sessionId) return "highWatermark.sessionId";
+	if (highWatermark.streamEpoch !== fromCursor.streamEpoch) return "highWatermark.streamEpoch";
+	const fromSeq = decimalSeq(fromCursor.seq);
+	const watermarkSeq = decimalSeq(highWatermark.seq);
+	if (fromSeq === void 0) return "fromCursor.seq";
+	if (watermarkSeq === void 0) return "highWatermark.seq";
+	if (watermarkSeq < fromSeq) return "highWatermark.seq";
+	if (requested !== void 0) {
+		if (fromCursor.streamEpoch !== requested.streamEpoch) return "fromCursor.streamEpoch";
+		if (fromCursor.seq !== requested.seq) return "fromCursor.seq";
+	}
+}
+/** A cursor `seq` is a canonical decimal (no leading zeros, no sign). */
+function decimalSeq(seq) {
+	return /^(0|[1-9][0-9]*)$/.test(seq) ? BigInt(seq) : void 0;
+}
 var SessionSubscriptions = class {
 	#rpc;
 	/** Clamped to the peer-negotiated cap (see the class doc). */
@@ -6229,7 +6395,9 @@ var SessionSubscriptions = class {
 		}
 		const cursor = readCursor$1(result["fromCursor"]);
 		const highWatermark = readCursor$1(result["highWatermark"]);
-		if (cursor === void 0 || highWatermark === void 0) throw new Error(`agent.sessions.subscribe returned a malformed replay descriptor for ${sessionId}`);
+		if (cursor === void 0 || highWatermark === void 0 || decimalSeq(cursor.seq) === void 0 || decimalSeq(highWatermark.seq) === void 0) throw new Error(`agent.sessions.subscribe returned a malformed replay descriptor for ${sessionId}`);
+		const mismatch = replayMismatch(cursor, highWatermark, fromCursor, sessionId);
+		if (mismatch !== void 0) throw new Error(`agent.sessions.subscribe returned a replay descriptor that does not match ${mismatch} for ${sessionId}`);
 		return {
 			mode: "replay",
 			subscriptionId,
@@ -8602,6 +8770,22 @@ const FREE_OUTPUT_SCHEMA = {
 function jsonRender(_args, value) {
 	return textBlock(JSON.stringify(value, null, 2));
 }
+/** One saved-image record as an image block, when every field is present. */
+function imageBlockOf(image) {
+	if (!isRecord$1(image)) return void 0;
+	if (typeof image["attachmentId"] !== "string" || typeof image["mediaType"] !== "string" || typeof image["bytes"] !== "number" || typeof image["width"] !== "number" || typeof image["height"] !== "number") return;
+	return {
+		type: "image",
+		attachment: {
+			attachmentId: image["attachmentId"],
+			mediaType: image["mediaType"],
+			bytes: image["bytes"],
+			width: image["width"],
+			height: image["height"],
+			...typeof image["name"] === "string" ? { name: image["name"] } : {}
+		}
+	};
+}
 /**
 * `cherry_read`'s renderer: the snapshot as ONE text block (the established
 * shape every caller and test already reads), then one image block per part
@@ -8618,21 +8802,24 @@ function readRender(_args, value) {
 	for (const message of value["messages"]) {
 		if (!isRecord$1(message) || !Array.isArray(message["parts"])) continue;
 		for (const part of message["parts"]) {
-			if (!isRecord$1(part) || !isRecord$1(part["image"])) continue;
-			const image = part["image"];
-			if (typeof image["attachmentId"] !== "string" || typeof image["mediaType"] !== "string" || typeof image["bytes"] !== "number" || typeof image["width"] !== "number" || typeof image["height"] !== "number") continue;
-			blocks.push({
-				type: "image",
-				attachment: {
-					attachmentId: image["attachmentId"],
-					mediaType: image["mediaType"],
-					bytes: image["bytes"],
-					width: image["width"],
-					height: image["height"],
-					...typeof image["name"] === "string" ? { name: image["name"] } : {}
-				}
-			});
+			if (!isRecord$1(part)) continue;
+			const block = imageBlockOf(part["image"]);
+			if (block !== void 0) blocks.push(block);
 		}
+	}
+	return blocks;
+}
+/**
+* `cherry_agents`'s renderer: the listing as ONE text block, then an image
+* block per agent whose `avatarImage` is a saved attachment.
+*/
+function agentsRender(_args, value) {
+	const blocks = textBlock(JSON.stringify(value, null, 2));
+	if (!isRecord$1(value) || !Array.isArray(value["items"])) return blocks;
+	for (const item of value["items"]) {
+		if (!isRecord$1(item)) continue;
+		const block = imageBlockOf(item["avatarImage"]);
+		if (block !== void 0) blocks.push(block);
 	}
 	return blocks;
 }
@@ -8959,6 +9146,12 @@ var CherryToolEngine = class {
 	* must not be kept alive by the answer it once gave.
 	*/
 	#tasksUnsupported = /* @__PURE__ */ new WeakSet();
+	/**
+	* Methods answered `-32601` (never registered) on a connection. Kept apart
+	* from `#tasksUnsupported`: `-32601` is a fact about ONE method, not the
+	* whole `agent.tasks.*` face, and a desktop may serve only part of it.
+	*/
+	#tasksMissingMethods = /* @__PURE__ */ new WeakMap();
 	/**
 	* Connections already told that their operator's `defaultModel` cannot be
 	* honoured (#426). ONE warn per pooled connection: a delegation loop would
@@ -9522,6 +9715,67 @@ var CherryToolEngine = class {
 		}), walk);
 	}
 	/**
+	* Attach one avatar image per agent that advertises a descriptor
+	* (`agentAvatarsVersion: 1`). Each item is REPLACED by a copy carrying
+	* `avatarImage`; a failed avatar degrades that one item, never the listing,
+	* and a budget-topped one says `{ omitted: 'cap' }`.
+	*/
+	async #attachAgentAvatars(connection, items, images) {
+		for (let index = 0; index < items.length; index += 1) {
+			const item = items[index];
+			const avatar = item["avatar"];
+			if (!isRecord$1(avatar)) continue;
+			const set = (avatarImage) => {
+				items[index] = {
+					...item,
+					avatarImage
+				};
+			};
+			const digest = optionalString(avatar["lightDigest"]);
+			const declaredType = optionalString(avatar["mediaType"]);
+			if (digest === void 0 || declaredType !== "image/png" && declaredType !== "image/webp") {
+				set({ unavailable: "avatar descriptor is malformed" });
+				continue;
+			}
+			if (images.images >= images.maxImages) {
+				set({ omitted: "cap" });
+				continue;
+			}
+			try {
+				const result = await connection.rpc.request("agent.avatars.read", { digest });
+				if (result["digest"] !== digest) throw new Error("avatar response digest does not match the request");
+				if (result["mediaType"] !== declaredType) throw new Error("avatar response media type does not match the descriptor");
+				const dataBase64 = optionalString(result["dataBase64"]);
+				if (dataBase64 === void 0) throw new Error("avatar response carried no data");
+				const bytes = Buffer.from(dataBase64, "base64");
+				if (result["byteLength"] !== bytes.length) throw new Error("avatar response byteLength does not match its bytes");
+				if (createHash("sha256").update(bytes).digest("hex") !== digest) throw new Error("avatar bytes do not match the advertised digest");
+				if (bytes.length > images.maxImageBytes || images.bytes + bytes.length > images.maxBytes) {
+					set({ omitted: "cap" });
+					continue;
+				}
+				const agentId = optionalString(item["agentId"]);
+				const saved = await images.attachments.saveImage({
+					data: bytes,
+					mediaType: declaredType,
+					...agentId === void 0 ? {} : { name: `${agentId}.${declaredType === "image/webp" ? "webp" : "png"}` }
+				});
+				images.images += 1;
+				images.bytes += bytes.length;
+				set({
+					attachmentId: saved.attachmentId,
+					mediaType: saved.mediaType,
+					bytes: saved.bytes,
+					width: saved.width,
+					height: saved.height,
+					...saved.name === void 0 ? {} : { name: saved.name }
+				});
+			} catch (error) {
+				set({ unavailable: unavailableReason(error) });
+			}
+		}
+	}
+	/**
 	* The `agent.models.list` walk, shared by `cherry_models` and
 	* {@link CherryToolEngine.listModels} (#426).
 	*
@@ -9709,13 +9963,17 @@ var CherryToolEngine = class {
 	#agentsTool() {
 		return defineCherryTool({
 			name: "cherry_agents",
-			description: "List the Cherry Studio agents available on a device. Paginated: `limit` bounds the TOTAL across pages (default 100, max 1000) and is aggregated internally. A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same tool, device and filters to continue from that stop point (`limit` then bounds the next answer).",
+			description: "List the Cherry Studio agents available on a device. Paginated: `limit` bounds the TOTAL across pages (default 100, max 1000) and is aggregated internally. A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same tool, device and filters to continue from that stop point (`limit` then bounds the next answer). With `includeAvatars: true`, each agent's light avatar is fetched, verified and returned as an image block beside the listing (the desktop must advertise `agentAvatarsVersion`, this deployment needs a host attachment service and an image-capable route; a failed avatar degrades to `avatarImage: { unavailable }`, a budget-topped one to `{ omitted: \"cap\" }`).",
 			parameters: {
 				type: "object",
 				properties: {
 					device: {
 						type: "string",
 						description: "Device selector: exact deviceId, or a unique prefix of a deviceId or display name."
+					},
+					includeAvatars: {
+						type: "boolean",
+						description: "Default false. Fetch each agent's light avatar and return it as an image block. Needs the desktop's `agentAvatarsVersion` capability, a host attachment service and a route that declares image input (same gate as `cherry_read`'s `includeImages`). At most 4 images / 8 MiB per call."
 					},
 					limit: {
 						type: "integer",
@@ -9726,10 +9984,25 @@ var CherryToolEngine = class {
 				required: ["device"],
 				additionalProperties: false
 			},
-			execute: async (args) => {
+			execute: async (args, exec) => {
+				const includeAvatars = args["includeAvatars"] === true;
+				let images;
+				if (includeAvatars) {
+					const attachments = this.#deps.attachments?.();
+					if (attachments === void 0) return {
+						error: "unsupported",
+						message: "this deployment has no host attachment service, so cherry_agents cannot turn agent avatars into image blocks; call cherry_agents without includeAvatars to list the agents"
+					};
+					images = this.#imageBudget(attachments);
+					await this.#assertImageCapableRoute(exec);
+				}
 				const resolved = await this.#linkOr(requiredString(args, "device"));
 				if (resolved.link === void 0) return resolved.verdict;
 				const { connection, record } = resolved.link;
+				if (images !== void 0 && connection.limits.avatars !== 1) return {
+					error: "unsupported",
+					message: "this desktop does not advertise agent avatars (agentAvatarsVersion); call cherry_agents without includeAvatars to list the agents"
+				};
 				const binding = {
 					method: "agent.agents.list",
 					deviceId: record.deviceId,
@@ -9740,8 +10013,10 @@ var CherryToolEngine = class {
 					limit: aggregateLimit(args["limit"]),
 					...resume === void 0 ? {} : { resume }
 				});
+				if (images !== void 0) await this.#attachAgentAvatars(connection, page.items, images);
 				return this.#listPage(page, binding);
-			}
+			},
+			render: agentsRender
 		});
 	}
 	#workspacesTool() {
@@ -9862,7 +10137,7 @@ var CherryToolEngine = class {
 	#sessionsTool() {
 		return defineCherryTool({
 			name: "cherry_sessions",
-			description: "List an agent's sessions, optionally filtered by workspace. The `agentId` and `workspaceId` filters pass straight through to the peer. Paginated: `limit` bounds the TOTAL across pages (default 100, max 1000) and is aggregated internally. A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same tool, device and filters to continue from that stop point (`limit` then bounds the next answer).",
+			description: "List an agent's sessions, optionally filtered by workspace or task. The `agentId`, `workspaceId` and `taskId` filters pass straight through to the peer. Paginated: `limit` bounds the TOTAL across pages (default 100, max 1000) and is aggregated internally. A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same tool, device and filters to continue from that stop point (`limit` then bounds the next answer).",
 			parameters: {
 				type: "object",
 				properties: {
@@ -9877,6 +10152,10 @@ var CherryToolEngine = class {
 					workspaceId: {
 						type: "string",
 						description: "Only sessions in this registered workspace."
+					},
+					taskId: {
+						type: "string",
+						description: "Only sessions linked to this scheduled task."
 					},
 					limit: {
 						type: "integer",
@@ -9893,9 +10172,11 @@ var CherryToolEngine = class {
 				const { connection, record } = resolved.link;
 				const agentId = optionalString(args["agentId"]);
 				const workspaceId = optionalString(args["workspaceId"]);
+				const taskId = optionalString(args["taskId"]);
 				const params = {
 					...agentId === void 0 ? {} : { agentId },
-					...workspaceId === void 0 ? {} : { workspaceId }
+					...workspaceId === void 0 ? {} : { workspaceId },
+					...taskId === void 0 ? {} : { taskId }
 				};
 				const binding = {
 					method: "agent.sessions.list",
@@ -9921,16 +10202,17 @@ var CherryToolEngine = class {
 	* five handlers from 2.2.1 onward, but there is no hello capability bit for
 	* them — so support cannot be negotiated, only discovered (ADR-0001). Two
 	* shapes are that verdict: a cursorless, first-page `agent.tasks.list`
-	* answering `NOT_FOUND` / `UPGRADE_REQUIRED`, and `-32601` from ANY of the four
-	* actions (a peer that never registered the methods has no `data` to classify,
-	* see `isMethodNotFound`). Either one answers `unsupported` until this
-	* connection reports `offline` / `identity-mismatch` — the pool REUSES the
-	* instance across a reconnect, so the reset is explicit in `#watchConnection`,
-	* not a side effect of a new object (#383). A `NOT_FOUND` carrying a cursor is
-	* NOT a probe verdict — a stale position on a peer that does serve tasks
-	* answers the same code — so it stays an ordinary failure; `-32601` latches on
-	* ANY page, because a method that was never registered is absent at every
-	* offset.
+	* answering `NOT_FOUND` / `UPGRADE_REQUIRED` latches the WHOLE face, and
+	* `-32601` from any of the four actions latches ONLY that method (a peer that
+	* never registered it has no `data` to classify, see `isMethodNotFound`; a
+	* partially registered face keeps the rest, #469). Both answer `unsupported`
+	* until this connection reports `offline` / `identity-mismatch` — the pool
+	* REUSES the instance across a reconnect, so the reset is explicit in
+	* `#watchConnection`, not a side effect of a new object (#383). A `NOT_FOUND`
+	* carrying a cursor is NOT a probe verdict — a stale position on a peer that
+	* does serve tasks answers the same code — so it stays an ordinary failure;
+	* `-32601` latches on ANY page, because a method that was never registered is
+	* absent at every offset.
 	*
 	* The prompt of a task is returned as the peer stored it: `{text}` inline, or
 	* a `{ref}` this face does NOT resolve — the protocol serves its bytes through
@@ -10003,15 +10285,36 @@ var CherryToolEngine = class {
 				if (resolved.link === void 0) return resolved.verdict;
 				const { connection, record } = resolved.link;
 				if (this.#tasksUnsupported.has(connection)) return this.#tasksUnsupportedVerdict();
+				const method = this.#taskActionMethod(action);
+				if (this.#tasksMissingMethods.get(connection)?.has(method) === true) return this.#taskMethodUnsupportedVerdict(method);
 				try {
 					return await this.#tasksAction(connection, record.deviceId, action, args);
 				} catch (error) {
 					if (!isMethodNotFound(error)) throw error;
-					this.#tasksUnsupported.add(connection);
-					return this.#tasksUnsupportedVerdict();
+					let missing = this.#tasksMissingMethods.get(connection);
+					if (missing === void 0) {
+						missing = /* @__PURE__ */ new Set();
+						this.#tasksMissingMethods.set(connection, missing);
+					}
+					missing.add(method);
+					return this.#taskMethodUnsupportedVerdict(method);
 				}
 			}
 		});
+	}
+	/** The wire method behind each `cherry_tasks` action. */
+	#taskActionMethod(action) {
+		if (action === "get") return "agent.tasks.get";
+		if (action === "runs") return "agent.tasks.runs.list";
+		if (action === "run") return "agent.tasks.runs.get";
+		return "agent.tasks.list";
+	}
+	/** The verdict for ONE unregistered method (the face may still serve others). */
+	#taskMethodUnsupportedVerdict(method) {
+		return {
+			error: "unsupported",
+			message: `this desktop does not serve ${method} (agent.tasks.*); it needs Cherry Studio 2.2.1 or newer`
+		};
 	}
 	/** The four actions, with the capability verdict already ruled out. */
 	async #tasksAction(connection, deviceId, action, args) {
@@ -10106,17 +10409,17 @@ var CherryToolEngine = class {
 	* `agent.tasks.list` is refused as missing, else `undefined` so the caller
 	* rethrows.
 	*
-	* The `-32601` arm is handled one level up, in the action wrapper: a peer that
-	* never registered the method says so for EVERY action, and with no `data` at
-	* all.
+	* The `-32601` arm is handled one level up, in the action wrapper, and latches
+	* ONLY that method: a peer may register part of the face (#469).
 	*
 	* `UPGRADE_REQUIRED` is read HERE and nowhere else. On `get` / `runs` / `run` it
 	* is a refusal of that call — the App's own `RemoteAgentScope.ts:530` (v0.5.5)
 	* shows a task method can answer it while the face works — so turning it into
 	* `unsupported` there would hide a serving peer. The five handlers are
 	* registered in ONE block on the desktop (`agentHandlers.ts:71-79`, v2.2.2),
-	* which is why `-32601` from any of them is a verdict about the whole face.
-	* Both citations name their tag because neither clone sits on it.
+	* so a cursorless list answering `NOT_FOUND` / `UPGRADE_REQUIRED` still means
+	* the whole face is absent. The citation names its tag because the clone does
+	* not sit on it.
 	*/
 	#tasksProbeVerdict(connection, error, probeable) {
 		if (!probeable) return void 0;
@@ -10251,14 +10554,23 @@ var CherryToolEngine = class {
 		const historyRevision = session["historyRevision"];
 		if (typeof historyRevision !== "string") throw new Error(`agent.sessions.get returned no historyRevision for session ${sessionId}`);
 		const messageList = messageListRequest(connection);
+		let userTurnCount;
+		let firstPage = true;
 		const page = await this.#aggregate(connection, "agent.messages.list", {
 			sessionId,
 			historyRevision,
 			...messageList.params
-		}, (result) => ({
-			...arrayOf(result["items"]),
-			nextCursor: result["nextCursor"]
-		}), {
+		}, (result) => {
+			if (firstPage) {
+				firstPage = false;
+				const count = result["userTurnCount"];
+				if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) userTurnCount = count;
+			}
+			return {
+				...arrayOf(result["items"]),
+				nextCursor: result["nextCursor"]
+			};
+		}, {
 			limit,
 			safetyBound: MAX_AGGREGATE_LIMIT,
 			maxPerPage: messageList.maxPerPage,
@@ -10295,7 +10607,8 @@ var CherryToolEngine = class {
 			messages,
 			truncated,
 			...truncationReason === void 0 ? {} : { truncationReason },
-			...truncated && resumeToken !== void 0 ? { messagesResumeCursor: resumeToken } : {}
+			...truncated && resumeToken !== void 0 ? { messagesResumeCursor: resumeToken } : {},
+			...userTurnCount === void 0 ? {} : { userTurnCount }
 		};
 	}
 	/**
@@ -12593,6 +12906,7 @@ var CherryToolEngine = class {
 		watch(deviceId, (state) => {
 			if (state !== "offline" && state !== "identity-mismatch") return;
 			this.#tasksUnsupported.delete(connection);
+			this.#tasksMissingMethods.delete(connection);
 			this.#forgetDevice(deviceId, { dropCommandBodies: state === "identity-mismatch" });
 		});
 	}
