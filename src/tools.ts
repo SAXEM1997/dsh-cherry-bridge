@@ -2948,6 +2948,12 @@ export class CherryToolEngine {
    * must not be kept alive by the answer it once gave.
    */
   readonly #tasksUnsupported = new WeakSet<DeviceConnection>()
+  /**
+   * Methods answered `-32601` (never registered) on a connection. Kept apart
+   * from `#tasksUnsupported`: `-32601` is a fact about ONE method, not the
+   * whole `agent.tasks.*` face, and a desktop may serve only part of it.
+   */
+  readonly #tasksMissingMethods = new WeakMap<DeviceConnection, Set<string>>()
 
   /**
    * Connections already told that their operator's `defaultModel` cannot be
@@ -4375,6 +4381,10 @@ export class CherryToolEngine {
         if (resolved.link === undefined) return resolved.verdict
         const { connection, record } = resolved.link
         if (this.#tasksUnsupported.has(connection)) return this.#tasksUnsupportedVerdict()
+        const method = this.#taskActionMethod(action)
+        if (this.#tasksMissingMethods.get(connection)?.has(method) === true) {
+          return this.#taskMethodUnsupportedVerdict(method)
+        }
         try {
           return await this.#tasksAction(connection, record.deviceId, action, args)
         } catch (error) {
@@ -4382,11 +4392,36 @@ export class CherryToolEngine {
           // action asked for it: `json-rpc-2.0` answers `-32601` with no `data`,
           // so no `reason` exists for the probe below to read (#381 review).
           if (!isMethodNotFound(error)) throw error
-          this.#tasksUnsupported.add(connection)
-          return this.#tasksUnsupportedVerdict()
+          // A PARTIAL face is legal: latch only the method that answered so,
+          // and leave the rest of `agent.tasks.*` servicing (#469).
+          let missing = this.#tasksMissingMethods.get(connection)
+          if (missing === undefined) {
+            missing = new Set()
+            this.#tasksMissingMethods.set(connection, missing)
+          }
+          missing.add(method)
+          return this.#taskMethodUnsupportedVerdict(method)
         }
       },
     })
+  }
+
+  /** The wire method behind each `cherry_tasks` action. */
+  #taskActionMethod(action: string): string {
+    if (action === 'get') return 'agent.tasks.get'
+    if (action === 'runs') return 'agent.tasks.runs.list'
+    if (action === 'run') return 'agent.tasks.runs.get'
+    return 'agent.tasks.list'
+  }
+
+  /** The verdict for ONE unregistered method (the face may still serve others). */
+  #taskMethodUnsupportedVerdict(method: string): Record<string, unknown> {
+    return {
+      error: 'unsupported',
+      message:
+        `this desktop does not serve ${method} (agent.tasks.*); it needs ` +
+        'Cherry Studio 2.2.1 or newer',
+    } satisfies Record<string, unknown>
   }
 
   /** The four actions, with the capability verdict already ruled out. */
@@ -4497,17 +4532,17 @@ export class CherryToolEngine {
    * `agent.tasks.list` is refused as missing, else `undefined` so the caller
    * rethrows.
    *
-   * The `-32601` arm is handled one level up, in the action wrapper: a peer that
-   * never registered the method says so for EVERY action, and with no `data` at
-   * all.
+   * The `-32601` arm is handled one level up, in the action wrapper, and latches
+   * ONLY that method: a peer may register part of the face (#469).
    *
    * `UPGRADE_REQUIRED` is read HERE and nowhere else. On `get` / `runs` / `run` it
    * is a refusal of that call — the App's own `RemoteAgentScope.ts:530` (v0.5.5)
    * shows a task method can answer it while the face works — so turning it into
    * `unsupported` there would hide a serving peer. The five handlers are
    * registered in ONE block on the desktop (`agentHandlers.ts:71-79`, v2.2.2),
-   * which is why `-32601` from any of them is a verdict about the whole face.
-   * Both citations name their tag because neither clone sits on it.
+   * so a cursorless list answering `NOT_FOUND` / `UPGRADE_REQUIRED` still means
+   * the whole face is absent. The citation names its tag because the clone does
+   * not sit on it.
    */
   #tasksProbeVerdict(
     connection: DeviceConnection,
@@ -8586,6 +8621,7 @@ export class CherryToolEngine {
       // per connection GENERATION, and the reconnect reuses this very instance,
       // so nothing else would ever clear it (#381 review).
       this.#tasksUnsupported.delete(connection)
+      this.#tasksMissingMethods.delete(connection)
       // A plain `offline` keeps the remembered command bodies: see `#forgetDevice`.
       this.#forgetDevice(deviceId, { dropCommandBodies: state === 'identity-mismatch' })
     })

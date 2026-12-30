@@ -271,11 +271,14 @@ describe('issue #381 ㉛: cherry_tasks', () => {
     expect(first['error']).toBe('unsupported')
     expect(taskCalls(rig.fake).length).toBe(1)
 
-    // The latch is what makes the verdict cheap: no further probe for ANY action.
+    // The latch is what makes the verdict cheap: a repeat costs no RPC. A
+    // DIFFERENT method is a separate question and probes once on its own.
+    expect(((await rig.call()) as Record<string, unknown>)['error']).toBe('unsupported')
+    expect(taskCalls(rig.fake).length).toBe(1)
     expect(((await rig.call({ action: 'get', taskId: 'task-00' })) as Record<string, unknown>)['error']).toBe(
       'unsupported',
     )
-    expect(taskCalls(rig.fake).length).toBe(1)
+    expect(taskCalls(rig.fake).length).toBe(2)
   })
 
   it('㉛g a dropped link clears the latch, so an upgraded desktop is discovered without a restart', async () => {
@@ -382,5 +385,61 @@ describe('issue #381 ㉛: cherry_tasks', () => {
     const answer = (await rig.call()) as Record<string, unknown>
     expect(answer['action']).toBe('list')
     expect((answer['items'] as Array<Record<string, unknown>>).length).toBe(1)
+  })
+
+  it('㉛p a partially registered face latches only the method that answered -32601', async () => {
+    const rig = await makeRig({
+      tasks: tasks(1),
+      taskRuns: runs('task-00', 1),
+      missingTaskMethods: ['agent.tasks.runs.list'],
+    })
+    const runsAnswer = (await rig.call({ action: 'runs', taskId: 'task-00' })) as Record<string, unknown>
+    expect(runsAnswer['error']).toBe('unsupported')
+    expect(runsAnswer['message']).toContain('agent.tasks.runs.list')
+    expect(taskCalls(rig.fake).filter((call) => call.method === 'agent.tasks.runs.list')).toHaveLength(1)
+
+    // The rest of the face still works: the latch is per method, not per face.
+    const list = (await rig.call()) as Record<string, unknown>
+    expect(list['action']).toBe('list')
+    expect(list['items']).toHaveLength(1)
+  })
+
+  it('㉛q a latched task method sends no further RPC', async () => {
+    const rig = await makeRig({
+      tasks: tasks(1),
+      taskRuns: runs('task-00', 1),
+      missingTaskMethods: ['agent.tasks.runs.list'],
+    })
+    expect(((await rig.call({ action: 'runs', taskId: 'task-00' })) as Record<string, unknown>)['error']).toBe(
+      'unsupported',
+    )
+    const afterFirst = taskCalls(rig.fake).length
+    expect(((await rig.call({ action: 'runs', taskId: 'task-00' })) as Record<string, unknown>)['error']).toBe(
+      'unsupported',
+    )
+    expect(taskCalls(rig.fake).length).toBe(afterFirst)
+  })
+
+  it('㉛r a missing-face desktop answers per method, each answered from its own latch', async () => {
+    const rig = await makeRig({ tasks: tasks(1), withoutTaskMethods: true })
+    expect(((await rig.call()) as Record<string, unknown>)['error']).toBe('unsupported')
+    expect(taskCalls(rig.fake).length).toBe(1)
+    // Repeating the SAME method is free; a DIFFERENT method is still probed once.
+    expect(((await rig.call()) as Record<string, unknown>)['error']).toBe('unsupported')
+    expect(taskCalls(rig.fake).length).toBe(1)
+    expect(((await rig.call({ action: 'get', taskId: 'task-00' })) as Record<string, unknown>)['error']).toBe(
+      'unsupported',
+    )
+    expect(taskCalls(rig.fake).length).toBe(2)
+  })
+
+  it('㉛s a dropped link clears every method latch', async () => {
+    const rig = await makeRig({ tasks: tasks(1), withoutTaskMethods: true })
+    expect(((await rig.call()) as Record<string, unknown>)['error']).toBe('unsupported')
+    rig.fake.setAgentOptions({ withoutTaskMethods: false })
+    rig.setState('offline')
+    const answer = (await rig.call()) as Record<string, unknown>
+    expect(answer['action']).toBe('list')
+    expect(answer['items']).toHaveLength(1)
   })
 })

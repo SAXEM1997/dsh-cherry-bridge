@@ -354,6 +354,12 @@ export interface FakeAgentOptions {
    */
   withoutTaskMethods?: boolean
   /**
+   * Answer just these `agent.tasks.*` methods with `-32601` (no `data`), like a
+   * desktop whose handler table registered only part of the face. Added with
+   * Cherry Studio 2.2.12's per-method latch (#469).
+   */
+  missingTaskMethods?: string[]
+  /**
    * Make `agent.sessions.create` refuse the 2.2.5 `model` with
    * `MODEL_UNAVAILABLE` (#421) when it names this provider/model pair.
    */
@@ -3837,6 +3843,9 @@ export class FakeCherry {
     // `data` — not a structured `NOT_FOUND`. Modelled exactly, because the
     // difference is what the client's probe has to recognise.
     if (method.startsWith('agent.tasks.') && this.#agent().withoutTaskMethods === true) {
+      throw new FakeMethodNotFoundError(method)
+    }
+    if (method.startsWith('agent.tasks.') && (this.#agent().missingTaskMethods ?? []).includes(method)) {
       throw new FakeMethodNotFoundError(method)
     }
     if (method === 'agent.tasks.list') {

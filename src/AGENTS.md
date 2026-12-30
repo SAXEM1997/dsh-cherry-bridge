@@ -253,8 +253,7 @@ this beside the cache).
   fat parts can reach the 1 MiB entry cap. `MESSAGE_CACHE_BYTES_PER_DEVICE` =
   32 MiB; an entry over either cap is refused, never stored by evicting the
   device wholesale.
-- **Eviction is FIFO** — `Map` order IS the policy (the same choice `#remember`
-  documents). A **refresh keeps the key's insertion position** (a rewrite, not
+- **Eviction is FIFO** — `Map` order IS the policy. A **refresh keeps the key's insertion position** (a rewrite, not
   a use; delete-then-set would make it LRU). Room is made BEFORE a
   write for the write's **growth** (`bytes - previous`, zero when it shrinks),
   so a device never passes budget on either path — the refresh-that-grew case
@@ -409,8 +408,8 @@ Three `truncationReason` values mean different things:
   message**; the resume read starts cursorless, scans from the newest end until
   it has met the anchor (discarding pages whole), and returns what follows it.
 
-**The peer's cursor format is never parsed or validated** (an opaque keyset
-token; the loopback peer's is a numeric offset). Every token we emit is
+**The peer's cursor format is never parsed or validated** (an opaque keyset colon
+token). Every token we emit is
 self-describing and every token we accept carries one of our two prefixes;
 anything else is refused **before any device work** — the real desktop
 **silently swallows** a malformed cursor, so a forwarded foreign string would
@@ -654,17 +653,18 @@ response variant and the `form` / `toolName` / `hasForm` on an interaction.
 
 `agent.tasks.*` is declared by 0.8.0 and SERVED from desktop 2.2.1, but **no
 hello bit advertises it**, so support is discovered, not negotiated (ADR-0001
-rule 2: probe, latch, never widen `degraded`).
+rule: probe, latch, never widen `degraded`).
 
 - **The probe is the work.** A CURSORLESS, FIRST-page `agent.tasks.list` answering
   `NOT_FOUND` / `UPGRADE_REQUIRED` means no task face: `{"error":"unsupported"}`,
   and the connection is latched.
-- **A method never REGISTERED is the same verdict from ANY action.**
-  `json-rpc-2.0` answers `-32601` with no `data` (`isMethodNotFound`), so `list`,
-  `get`, `runs` and `run` all latch on it, on any page.
-- **The latch is a `WeakSet<DeviceConnection>`, cleared when that connection
+- **A method never REGISTERED latches ONLY that method.** `json-rpc-2.0` answers
+  `-32601` with no `data` (`isMethodNotFound`); each method latches on it, on any
+  page, and a partial face keeps the rest (#469).
+- **The face latch is a `WeakSet<DeviceConnection>`, the per-method one a
+  `WeakMap<DeviceConnection, Set<string>>`; both are cleared when the connection
   reports `offline` or `identity-mismatch`.** A reconnect reuses the pooled
-  instance (`connectionFor`), so `#watchConnection` resets it explicitly.
+  instance (`connectionFor`), so `#watchConnection` resets both.
 - **A `NOT_FOUND` carrying a CURSOR does not latch.** A stale position on a
   serving peer answers it too, so only the first, cursorless request probes.
   `get` / `run` never latch on `NOT_FOUND` (`㉛h`); only `-32601` does.
