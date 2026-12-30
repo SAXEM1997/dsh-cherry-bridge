@@ -148,6 +148,13 @@ export interface FakeCherryOptions {
   endpoints?: FakeEndpointsOptions
   /** Token lifetime handed out by authenticate/refresh (default 600_000). */
   tokenTtlMs?: number
+  /**
+   * The desktop's clock, offset from this process's (ms; positive = the desktop
+   * is ahead). Applied to `connection.ping.serverTime` and to `#issueToken()`'s
+   * `expiresAt`, so a client that schedules refresh from its OWN clock lands
+   * late (or early) while one that learns the offset from the pong stays right.
+   */
+  serverClockOffsetMs?: number
   /** Every `connection.authenticate` fails with this protocol failure. */
   authenticateFailure?: FakeFailure
   /**
@@ -2922,7 +2929,10 @@ export class FakeCherry {
         // (RemoteConnection.ts:111-114). Answering an un-greeted socket here was
         // the last divergence of this class in the fake (issue #192).
         this.#requireHello(live)
-        return { nonce: params['nonce'], serverTime: new Date().toISOString() }
+        return {
+          nonce: params['nonce'],
+          serverTime: new Date(Date.now() + (this.#options.serverClockOffsetMs ?? 0)).toISOString(),
+        }
       case 'pairing.claim':
         return this.#handlePairingClaim(params, live)
       case 'pairing.get':
@@ -3261,7 +3271,7 @@ export class FakeCherry {
   }
 
   #issueToken(): IssuedToken {
-    const at = Date.now()
+    const at = Date.now() + (this.#options.serverClockOffsetMs ?? 0)
     const issued: IssuedToken = {
       token: `tok-${randomUUID()}`,
       at,

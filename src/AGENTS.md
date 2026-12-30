@@ -119,6 +119,14 @@ The `origin` rules are the PIN's (`relayOriginSchema`).
 - Since 2.1.6 the desktop externalizes every part over **4,096 characters**,
   making multi-slice content walks the common case.
 
+### Token refresh: schedule on the desktop's clock
+
+`connection.ping` carries the desktop's `serverTime`; the measured offset converts
+`expiresAt` to local time (`refreshDelayMs`), matching App `DesktopSession.ts`. A
+token already spent waits the 30 s floor (never 1 ms); a ≥5 s offset shift re-arms
+the schedule. A `TOKEN_EXPIRED` reply refreshes once in the background (timer and
+reactive share one in-flight call) but the refused call still fails — never replayed.
+
 ## Design decisions and invariants
 
 These are load-bearing; the code comments are the long version.
@@ -462,10 +470,9 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   it), and it is named as an older format FIRST. A peer position is never
   inspected for a marker: `cursor:list:20` is still a message cursor whose
   `list:20` position travels verbatim, because the peer's format is opaque.
-- A v1 token (base64 JSON, `{v,m,d,h,p}`) is refused by name — a plugin upgrade
-  invalidates a held token, and "start the walk over" is the actionable answer,
-  so that refusal does NOT reuse the generic "…or replay the token" tail: a v1
-  token can never be replayed, whoever holds it.
+- A v1 token (base64 JSON, `{v,m,d,h,p}`) is refused by name — an upgrade
+  invalidates held tokens, and "start the walk over" is the actionable answer;
+  this refusal never offers the generic "…or replay the token" tail.
 - **Both faces name only a remainder their own parser would accept, and the rule
   lives in ONE pair of helpers.** `nameableRemainder` is the content dimension —
   `mangledRemainder` itself, the predicate `parseMessageResume` and
@@ -973,16 +980,16 @@ Notable faces:
 | Upstream change | Impact |
 | --- | --- |
 | 2.1.5 hello adds `agentUploadsVersion` / `agentUploadChecksum` / `agentAttachmentSelections` + 5 `agentUpload*` limits | Additive: hello is loose, limits read by name |
-| 2.1.5 record framing adds a binary marker (first byte `1`) for upload chunks | Additive: JSON records unchanged; upload chunks are the one binary frame |
+| 2.1.5 upload chunks add a binary marker (first byte `1`) | JSON records unchanged; the one binary frame |
 | 2.1.5 attachments project as `{kind: 'file', name, ref}` | Default metadata-only; `includeImages` fetches accepted images (#307) |
 | 2.1.5 `agent.messages.send` requires non-empty trimmed `text` | `cherry_send` rejects blank text WITHOUT attachments as `text-empty` |
-| `agent.content.read` relaxed to 512/s | Our 32/s shared budget is unchanged; the content tier exists for throughput, not for the ceiling |
-| 2.1.5 keychain-less Linux stores the identity as plaintext 0600; identity is never regenerated | Upgrades need **no re-pairing** |
-| 2.1.7 lifts the shared allowance to 256/s; over-budget is `RATE_LIMITED` + `retryAfterMs`, not a 1011 close | No schema change; our 32/s default is far below |
-| 2.1.8: v3 QR (`bc570d2b9`, PR #21387) — custom host/port/security `endpoints`; paged summaries (`54736dc9`, PR #21992) behind the `agentMessageSummariesVersion` bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the bit (#105); a byte-budget page may be SHORTER, which our walk follows |
-| 2.1.9/2.1.10: **only** `RemoteConnection.send()`'s write chain (`16d9487a9`, PR #22593) — a rejected send no longer poisons later ones | No client change: answers come from list snapshots, and `SecondWindowRateLimiter` cannot reject |
-| 2.2.5: 0.10.0 adds `agent.models.list`, an optional `model` on both `agent.sessions.create` branches, the `agentSessionModelSelection` bit and `MODEL_UNAVAILABLE` | Gate the model on the hello bit: `sessions.create` is strict, so ≤2.2.3 rejects the key; a disconnect also drops the session's attachment selections |
-| 2.2.7: Cherry Relay — the desktop dials OUT to `wss://<origin>/v1/relay`, so a client reaches it with no public port; relay-only invitations are **QR v4**, and `connection.endpoints` gains `relay` | `relay` is on every status, so its presence is not proof the listener is ready (see [Relay dialing](#relay-dialing-438)) |
-| `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge (Cherry driving DSH); unrelated to the remote-access face |
+| `agent.content.read` relaxed to 512/s | 32/s shared budget stays; content tier is throughput, not a ceiling |
+| 2.1.5 keychain-less Linux stores the identity as plaintext 0600 | Upgrades need **no re-pairing** |
+| 2.1.7 shared allowance 256/s; over-budget is `RATE_LIMITED` + `retryAfterMs` | No schema change; 32/s stays far below |
+| 2.1.8: v3 QR (`bc570d2b9`) custom host/port/security `endpoints`; paged summaries behind the `agentMessageSummariesVersion` bit; `PAGE_ITEM_BYTES = 62_279` | Pairing consumes the published union (#124); summaries sit behind the bit (#105); a byte-budget page may be SHORTER, which our walk follows |
+| 2.1.9/2.1.10: only `RemoteConnection.send()`'s write chain (`16d9487a9`) | No client change: answers come from list snapshots; `SecondWindowRateLimiter` cannot reject |
+| 2.2.5: 0.10.0 adds `agent.models.list`, optional `model` on `agent.sessions.create`, the `agentSessionModelSelection` bit and `MODEL_UNAVAILABLE` | Gate the model on the hello bit (`sessions.create` is strict); disconnects drop attachment selections |
+| 2.2.7: Cherry Relay — the desktop dials OUT to `wss://<origin>/v1/relay`; relay-only invitations are **QR v4**, `connection.endpoints` gains `relay` | `relay` on every status is not proof the listener is ready (see [Relay dialing](#relay-dialing-438)) |
+| `5db8ab7` (agent runtime DSH → Pi, deleting `packages/dsh-bridge`) | The **opposite** bridge; unrelated to remote access |
 
 

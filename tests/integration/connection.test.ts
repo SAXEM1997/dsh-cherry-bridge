@@ -383,6 +383,63 @@ describe('DeviceConnection over a real loopback channel', () => {
     expect(connection.state).toBe('connected')
   })
 
+  it('②b a desktop clock 60 s ahead still refreshes before the token expires locally', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake({
+      tokenTtlMs: 1_200,
+      serverClockOffsetMs: 60_000,
+      hello: { heartbeatMs: 50 },
+    })
+    const connection = makeConnection({ identity, record: recordFor(fakeInfo) })
+
+    await connection.connect()
+    await waitFor(() => fakeInfo.fake.refreshCount >= 1)
+    // The desktop's expiry is in ITS clock; the real local expiry is offset
+    // earlier. Scheduling from local Date.now alone would refresh ten seconds
+    // after the local expiry — the pong's serverTime corrects it.
+    const first = fakeInfo.fake.tokenIssues[0]!
+    expect(fakeInfo.fake.refreshCalls[0]!).toBeLessThan(first.expiresAt - 60_000)
+    expect(connection.state).toBe('connected')
+  })
+
+  it('②c a desktop clock 60 s behind never sends the refresh into a 1 ms storm', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake({
+      tokenTtlMs: 1_200,
+      serverClockOffsetMs: -60_000,
+      hello: { heartbeatMs: 50 },
+    })
+    const connection = makeConnection({ identity, record: recordFor(fakeInfo) })
+
+    await connection.connect()
+    // The first schedule sees a remaining time already <= 0. The old
+    // `max(ttl - lead, 1)` fired at 1 ms and looped; the 30 s floor plus the
+    // corrected clock keeps the first refresh at ~600 ms.
+    await sleep(350)
+    expect(fakeInfo.fake.refreshCount).toBe(0)
+    expect(connection.state).toBe('connected')
+  })
+
+  it('②d a TOKEN_EXPIRED business reply refreshes in the background without replaying the call', async () => {
+    const identity = await createDeviceIdentity()
+    const fakeInfo = await makeFake({
+      agent: { failNext: { 'agent.agents.list': { reason: 'TOKEN_EXPIRED', message: 'token expired' } } },
+    })
+    const connection = makeConnection({ identity, record: recordFor(fakeInfo) })
+
+    await connection.connect()
+    await expect(connection.rpc.request('agent.agents.list', {})).rejects.toMatchObject({
+      data: { reason: 'TOKEN_EXPIRED' },
+    })
+    await waitFor(() => fakeInfo.fake.refreshCount >= 1)
+    // The expired call is a verdict, not something to replay: the App refreshes
+    // the token and lets the caller retry.
+    expect(fakeInfo.fake.methodCount('agent.agents.list')).toBe(1)
+    await expect(connection.rpc.request('agent.agents.list', {})).resolves.toBeDefined()
+    expect(fakeInfo.fake.methodCount('agent.agents.list')).toBe(2)
+    expect(connection.state).toBe('connected')
+  })
+
   it('③ marks the device identity-mismatch and disconnects when the peer static key does not match the pinned record', async () => {
     const identity = await createDeviceIdentity()
     const otherKey = await createDeviceIdentity()

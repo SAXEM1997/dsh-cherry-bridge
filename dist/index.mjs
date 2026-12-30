@@ -3342,6 +3342,24 @@ const DEFAULT_BACKOFF_MAX_MS = 6e4;
 const DEFAULT_REFRESH_GRACE_MS = 3e4;
 const DEFAULT_CONNECT_TIMEOUT_MS$1 = 1e4;
 const DEFAULT_PROTOCOL_VERSIONS = [1];
+const MIN_REFRESH_DELAY_MS = 3e4;
+/**
+* Delay until the next `connection.refresh`, measured against the DESKTOP's
+* clock. `expiresAt` is issued by the peer in its own clock; `clockOffsetMs`
+* (`serverTime - local now`, learned from `connection.ping`) converts it to the
+* local one. A 10-minute token refreshes `refreshGraceMs` (30 s) before expiry;
+* a shorter token keeps the same relative lead, at least 1 ms. A token that is
+* already spent (a desktop clock far ahead, or a long-past expiry) waits the
+* 30 s floor — the old `max(ttl - lead, 1)` turned that case into a 1 ms loop.
+* An unparseable expiry falls back to the protocol TTL minus the margin.
+*/
+function refreshDelayMs(expiresAt, now, clockOffsetMs, refreshGraceMs) {
+	const remaining = expiresAt - (now + clockOffsetMs);
+	if (!Number.isFinite(remaining)) return 54e4;
+	if (remaining <= 0) return MIN_REFRESH_DELAY_MS;
+	const lead = Math.min(Math.max(Math.floor(remaining / 2), 1), refreshGraceMs);
+	return Math.max(remaining - lead, 1);
+}
 /**
 * How long the optional `connection.endpoints` enrichment (issue #143) may hold
 * up ONE handshake before the connection gives up on it.
@@ -3836,6 +3854,11 @@ var DeviceConnection = class {
 	#cycle = defer();
 	#link;
 	#refreshFirstFailureAt;
+	/** Measured `serverTime - local now`, from `connection.ping`; 0 until measured. */
+	#clockOffsetMs = 0;
+	#clockOffsetMeasured = false;
+	/** The one refresh call in flight — the timer and the reactive path share it. */
+	#refreshInFlight;
 	#pendingPings = /* @__PURE__ */ new Set();
 	/**
 	* Upload-chunk acknowledgements in flight, keyed by the chunk's own
@@ -4777,21 +4800,69 @@ var DeviceConnection = class {
 			sentAt: now
 		};
 		this.#pendingPings.add(ping);
-		this.#houseCall(this.#link, "connection.ping", { nonce: ping.nonce }, windowMs).then(() => this.#pendingPings.delete(ping), (error) => {
+		this.#houseCall(this.#link, "connection.ping", { nonce: ping.nonce }, windowMs).then((answer) => {
+			this.#pendingPings.delete(ping);
+			this.#noteServerTime(answer.serverTime, epoch);
+		}, (error) => {
 			if (isChannelClosedError(error)) {
 				this.#pendingPings.delete(ping);
 				this.#onLinkLost(epoch, "channel closed");
 			}
 		});
 	}
-	/** Schedules the next refresh from the ACTUAL expiresAt (never hardcoded). */
+	/**
+	* Learn the desktop's clock offset from a pong (`serverTime` is the peer's
+	* own clock) and re-arm the refresh schedule when it moved materially. The
+	* schedule subtracts the offset, so a desktop whose clock runs ahead of ours
+	* would otherwise have its token expire late from our point of view — the
+	* App's `DesktopSession` handles the same field the same way.
+	*/
+	#noteServerTime(serverTime, epoch) {
+		if (epoch !== this.#epoch) return;
+		if (typeof serverTime !== "string") return;
+		const serverMs = Date.parse(serverTime);
+		if (!Number.isFinite(serverMs)) return;
+		if (this.#token === void 0) return;
+		const measured = serverMs - Date.now();
+		if (this.#clockOffsetMeasured && Math.abs(measured - this.#clockOffsetMs) < 5e3) return;
+		this.#clockOffsetMeasured = true;
+		this.#clockOffsetMs = measured;
+		this.#scheduleRefresh(epoch);
+	}
+	/** Schedules the next refresh from the ACTUAL expiresAt, in the desktop's clock. */
 	#scheduleRefresh(epoch) {
 		this.#clearTimer("refresh");
 		if (this.#tokenExpiresAt === void 0) return;
-		const ttl = this.#tokenExpiresAt - Date.now();
-		const lead = Math.min(Math.max(Math.floor(ttl / 2), 1), this.#refreshGraceMs);
-		const delay = Math.max(ttl - lead, 1);
-		this.#setTimer("refresh", setTimeout(() => void this.#refresh(epoch), delay));
+		const delay = refreshDelayMs(this.#tokenExpiresAt, Date.now(), this.#clockOffsetMs, this.#refreshGraceMs);
+		this.#setTimer("refresh", setTimeout(() => this.#runRefresh(epoch), delay));
+	}
+	/**
+	* One refresh at a time. The scheduled timer and a reactive `TOKEN_EXPIRED`
+	* can race; both go through here, and a second caller joins the first attempt
+	* instead of minting a second refresh (which could invalidate the token the
+	* first one just received).
+	*/
+	#runRefresh(epoch) {
+		if (this.#refreshInFlight !== void 0) return;
+		const task = this.#refresh(epoch).catch(noop$1).finally(() => {
+			if (this.#refreshInFlight === task) this.#refreshInFlight = void 0;
+		});
+		this.#refreshInFlight = task;
+	}
+	/**
+	* React to a request refused because the token expired: refresh NOW rather
+	* than waiting for the schedule, without replaying the refused call (the App
+	* does the same in `DesktopSession.respond`). Never refreshes from a refresh
+	* or a handshake authenticate of its own, and never while a refresh is
+	* already running or a retry is pending.
+	*/
+	#noteTokenExpired(error, method) {
+		if (method === "connection.refresh" || method === "connection.authenticate") return;
+		if (failureReason(error) !== "TOKEN_EXPIRED") return;
+		if (this.#state !== "connected" || this.#token === void 0) return;
+		if (this.#refreshInFlight !== void 0 || this.#timers.has("refreshRetry")) return;
+		this.#clearTimer("refresh");
+		this.#runRefresh(this.#epoch);
 	}
 	async #refresh(epoch) {
 		const link = this.#link;
@@ -4812,7 +4883,7 @@ var DeviceConnection = class {
 				this.#loseLink(epoch, "refresh grace expired");
 				return;
 			}
-			this.#setTimer("refreshRetry", setTimeout(() => void this.#refresh(epoch), Math.max(1, Math.floor(this.#refreshGraceMs / 4))));
+			this.#setTimer("refreshRetry", setTimeout(() => this.#runRefresh(epoch), Math.max(1, Math.floor(this.#refreshGraceMs / 4))));
 		}
 	}
 	#onLinkLost(epoch, reason) {
@@ -4869,7 +4940,12 @@ var DeviceConnection = class {
 	* pacing) while sharing the rpc layer's in-flight window.
 	*/
 	#houseCall(link, method, params, timeoutMs) {
-		return link.client.request(method, params, timeoutMs === void 0 ? void 0 : { timeoutMs });
+		const answer = link.client.request(method, params, timeoutMs === void 0 ? void 0 : { timeoutMs });
+		if (method === "connection.refresh" || method === "connection.authenticate") return answer;
+		return answer.catch((error) => {
+			this.#noteTokenExpired(error, method);
+			throw error;
+		});
 	}
 	/**
 	* The remaining time this request may still spend, or undefined when it has no
@@ -4919,6 +4995,7 @@ var DeviceConnection = class {
 		try {
 			return await link.client.request(method, params, opts);
 		} catch (error) {
+			this.#noteTokenExpired(error, method);
 			const refusal = rateLimitRefusal(error);
 			if (refusal !== void 0) return await this.#replayAfterRateLimit(refusal, method, params, opts);
 			if (!this.#isTransportLoss(error)) throw error;
