@@ -218,7 +218,11 @@ does not see it.
 
 - Read methods are replayed **once** after a reconnect, and **once** after a
   desktop >= 2.1.7 rate-limit refusal (`RATE_LIMITED` + `retryAfterMs`, waited
-  out within the caller's budget); **commands are never replayed** — a write
+  out within the caller's budget); **`agent.content.read` is the exception**: it
+  retries `RATE_LIMITED` / `TOKEN_EXPIRED` / `RESOURCE_EXHAUSTED` up to twice
+  (50 ms, then 150 ms; a `RATE_LIMITED` `retryAfterMs` wins, capped at 5 s) before
+  the original verdict stands (`RATE_LIMITED` fails the whole read; the others
+  degrade the part). **Commands are never replayed** — a write
   that loses its reply is recovered by retrying with the **original
   `commandId`**, and the desktop's command ledger replays the receipt. A
   rate-limited COMMAND is the other case: the desktop refuses it **before

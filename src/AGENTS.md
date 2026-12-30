@@ -118,10 +118,10 @@ literal; `relayVerdict` clips the dialing text.
 
 ### Token refresh: schedule on the desktop's clock
 
-`connection.ping` carries the desktop's `serverTime`; the measured offset converts
+`connection.ping` carries the desktop's `serverTime`; the offset converts
 `expiresAt` to local time (`refreshDelayMs`), matching App `DesktopSession.ts`. A
-spent token waits the 30 s floor; a 5 s offset shift re-arms the schedule. A `TOKEN_EXPIRED` reply refreshes once in the background (timer and
-reactive share one in-flight call) but the refused call still fails — never replayed.
+spent token waits the 30 s floor; a 5 s shift re-arms. A `TOKEN_EXPIRED` reply refreshes once in the background (timer and
+reactive share one call) but the refused call still fails (only `agent.content.read` retries, below).
 
 ## Design decisions and invariants
 

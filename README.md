@@ -182,7 +182,10 @@ subagent:
 ## 错误与限制
 
 - 读方法在重连后**单次**重放；桌面端 ≥2.1.7 的限流拒绝（`RATE_LIMITED` + `retryAfterMs`）
-  也在调用方预算内等待后**单次**重放。**命令永不重放**——写操作丢失应答时，携**原 `commandId`**
+  也在调用方预算内等待后**单次**重放；但 `agent.content.read` 例外：它对
+  `RATE_LIMITED`/`TOKEN_EXPIRED`/`RESOURCE_EXHAUSTED` 最多重试两次（50 ms、150 ms，
+  `RATE_LIMITED` 的 `retryAfterMs` 优先且封顶 5 s），最终仍按原归类（`RATE_LIMITED` 使整读失败，
+  其余降级为 `unavailable`）。**命令永不重放**——写操作丢失应答时，携**原 `commandId`**
   重试即可，桌面端的命令账本会回放原回执。命令被限流拒绝是另一回事：桌面端在**派发前**就拒绝，
   命令根本没执行，错误文本会说明这一点、给出对端要求的等待时间（`retryAfterMs`，对端没给就不写），
   并提示该检查的 `rateBudgetPerSecond`（默认预算远到不了限流）。

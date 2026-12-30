@@ -2356,16 +2356,6 @@ function jsonRender(_args: unknown, value: unknown): ToolContentBlock[] {
   return textBlock(JSON.stringify(value, null, 2))
 }
 
-/**
- * `cherry_read`'s renderer: the snapshot as ONE text block (the established
- * shape every caller and test already reads), then one image block per part
- * that carries `image` (#307).
- *
- * The snapshot's JSON stays INTACT — including each part's `image` metadata —
- * so a consumer that only reads text loses nothing, and the model additionally
- * receives the pixels beside it. Images follow newest-message-first part order,
- * the same order the walk projects them in.
- */
 /** One saved-image record as an image block, when every field is present. */
 function imageBlockOf(image: unknown): ToolContentBlock | undefined {
   if (!isRecord(image)) return undefined
@@ -2391,6 +2381,16 @@ function imageBlockOf(image: unknown): ToolContentBlock | undefined {
   }
 }
 
+/**
+ * `cherry_read`'s renderer: the snapshot as ONE text block (the established
+ * shape every caller and test already reads), then one image block per part
+ * that carries `image` (#307).
+ *
+ * The snapshot's JSON stays INTACT — including each part's `image` metadata —
+ * so a consumer that only reads text loses nothing, and the model additionally
+ * receives the pixels beside it. Images follow newest-message-first part order,
+ * the same order the walk projects them in.
+ */
 function readRender(_args: unknown, value: unknown): ToolContentBlock[] {
   const blocks: ToolContentBlock[] = textBlock(JSON.stringify(value, null, 2))
   if (!isRecord(value) || !Array.isArray(value['messages'])) return blocks
@@ -4450,16 +4450,17 @@ export class CherryToolEngine {
    * five handlers from 2.2.1 onward, but there is no hello capability bit for
    * them — so support cannot be negotiated, only discovered (ADR-0001). Two
    * shapes are that verdict: a cursorless, first-page `agent.tasks.list`
-   * answering `NOT_FOUND` / `UPGRADE_REQUIRED`, and `-32601` from ANY of the four
-   * actions (a peer that never registered the methods has no `data` to classify,
-   * see `isMethodNotFound`). Either one answers `unsupported` until this
-   * connection reports `offline` / `identity-mismatch` — the pool REUSES the
-   * instance across a reconnect, so the reset is explicit in `#watchConnection`,
-   * not a side effect of a new object (#383). A `NOT_FOUND` carrying a cursor is
-   * NOT a probe verdict — a stale position on a peer that does serve tasks
-   * answers the same code — so it stays an ordinary failure; `-32601` latches on
-   * ANY page, because a method that was never registered is absent at every
-   * offset.
+   * answering `NOT_FOUND` / `UPGRADE_REQUIRED` latches the WHOLE face, and
+   * `-32601` from any of the four actions latches ONLY that method (a peer that
+   * never registered it has no `data` to classify, see `isMethodNotFound`; a
+   * partially registered face keeps the rest, #469). Both answer `unsupported`
+   * until this connection reports `offline` / `identity-mismatch` — the pool
+   * REUSES the instance across a reconnect, so the reset is explicit in
+   * `#watchConnection`, not a side effect of a new object (#383). A `NOT_FOUND`
+   * carrying a cursor is NOT a probe verdict — a stale position on a peer that
+   * does serve tasks answers the same code — so it stays an ordinary failure;
+   * `-32601` latches on ANY page, because a method that was never registered is
+   * absent at every offset.
    *
    * The prompt of a task is returned as the peer stored it: `{text}` inline, or
    * a `{ref}` this face does NOT resolve — the protocol serves its bytes through
@@ -4934,14 +4935,17 @@ export class CherryToolEngine {
     // faces share: `partsMode` only for a peer whose hello advertised it.
     const messageList = messageListRequest(connection)
     let userTurnCount: number | undefined
+    let firstPage = true
     const page = await this.#aggregate(
       connection,
       'agent.messages.list',
       { sessionId, historyRevision, ...messageList.params },
       (result) => {
-        // First page only, per the protocol: `userTurnCount` rides the page
-        // that starts the walk; a later page's absence is not "unknown".
-        if (userTurnCount === undefined) {
+        // FIRST PAGE only, per the protocol: `userTurnCount` rides the page that
+        // starts the walk. A later page carrying it must NOT be adopted when
+        // the first page omitted it (spec §6.6, D11).
+        if (firstPage) {
+          firstPage = false
           const count = result['userTurnCount']
           if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) userTurnCount = count
         }

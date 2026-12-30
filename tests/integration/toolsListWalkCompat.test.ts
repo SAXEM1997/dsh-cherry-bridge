@@ -238,8 +238,8 @@ describe('issue #11 T1: the legal empty pin→entity transition page', () => {
   })
 })
 
-describe('issue #469 T6: the taskId session filter', () => {
-  it('T6a passes taskId through and returns only the linked sessions', async () => {
+describe('issue #469 T9: the taskId session filter', () => {
+  it('T9a passes taskId through and returns only the linked sessions', async () => {
     const fixture = sessions(4).map((session, index) => ({
       ...session,
       taskId: index === 0 ? 'task-00' : index === 1 ? 'task-00' : index === 2 ? 'task-01' : undefined,
@@ -258,7 +258,7 @@ describe('issue #469 T6: the taskId session filter', () => {
     expect(all.items).toHaveLength(4)
   })
 
-  it('T6b the taskId filter is part of the resume binding', async () => {
+  it('T9b the taskId filter is part of the resume binding', async () => {
     const fixture = sessions(20).map((session) => ({ ...session, taskId: 'task-00' }))
     const rig = await makeRig({ agent: { sessions: fixture } })
 

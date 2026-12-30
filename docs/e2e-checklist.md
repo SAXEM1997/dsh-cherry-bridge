@@ -783,7 +783,7 @@ Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是�
 | hello 协商结果 | 通过 | `heartbeatMs:20000`、`subscriptions:8`、`pageItems:100`、`inFlightRequests:16`、`unackedBytes:262144`、`messageSummaries:1`、`uploads:1`、`modelSelection:true`、`interactionForms:1`、**`avatars:1`**；线路版本仍是 `[1]` |
 | `cherry_agents` 基础读取 | 通过 | 6 个 agent：Treasure / Cherry Assistant / 办公助理 / Cherry 小助手 / skillopt / 产品反馈；列表项带 `agentId`/`name`/`emoji`/`model`，**均无 `avatar` 描述符**（都是 emoji 头像） |
 | `cherry_agents {includeAvatars:true}` | 通过（无头像可取） | 返回同样的 6 个 agent；因没有 `avatar` 描述符，没有任何 `avatarImage`，也没有发起取图——hello 位与三条前置门（附件服务、image 路由、能力位）均通过，坏消息只会在真头像上出现 |
-| `agent.avatars.read` 真机字节往返 | **未走查** | 这台桌面上的 6 个 agent 都没有图片头像（没有 `lightDigest` 可传）；环回 fake 的 ⑦a–⑦g 覆盖取图、校验、预算与降级 |
+| `agent.avatars.read` 真机字节往返 | **未走查** | 这台桌面上的 6 个 agent 都没有图片头像（没有 `lightDigest` 可传）；环回 fake 的 ⑲a–⑲g 覆盖取图、校验、预算与降级 |
 | `cherry_tasks` 默认 `list` | 通过 | 1 个任务 `daily-briefing`（`taskId: b59cacdf…`，`status:"paused"`，`trigger:{kind:"cron",expr:"0 1 * * *"}`，`nextRunAt:null`，`truncated:false`） |
 | `cherry_sessions`（不带过滤） | 通过 | `limit:5` 得 5 条；`limit:100` 得 31 条；条目含 `sessionId`/`agentId`/`workspaceId`/`workspaceKind`/`title`/`updatedAt`/`historyRevision`/`idleRevision` |
 | `cherry_sessions {taskId}` | 通过（无正例） | 用上面那个 `taskId` 过滤返回 0 条——这台桌面没有任务关联会话；参数被对端接受（无 schema 拒绝），每条都正常应答 |

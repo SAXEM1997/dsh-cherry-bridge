@@ -339,7 +339,7 @@ describe('SessionSubscriptions over a real loopback channel', () => {
     expect(warnings.some((message) => /evict/i.test(message))).toBe(true)
   })
 
-  it('③b clamps the LRU cap down to the peer-negotiated subscriptionsLimit', async () => {
+  it('⑲b clamps the LRU cap down to the peer-negotiated subscriptionsLimit', async () => {
     // Local policy configured ABOVE the peer cap: the constructor clamps down
     // to the negotiated value, so the local eviction fires at the CLAMPED
     // boundary and the peer never has to refuse a subscribe.
@@ -1056,7 +1056,7 @@ describe('SessionSubscriptions over a real loopback channel', () => {
 })
 
 describe('replay descriptor consistency (spec §6.3)', () => {
-  it('③a refuses a fromCursor that disagrees with the requested cursor and never activates', async () => {
+  it('⑳a refuses a fromCursor that disagrees with the requested cursor and never activates', async () => {
     const rig = await makeRig({
       agent: {
         overrideReplayDescriptor: () => ({
@@ -1071,7 +1071,7 @@ describe('replay descriptor consistency (spec §6.3)', () => {
     expect(rig.fake.activateCalls).toHaveLength(0)
   })
 
-  it('③b refuses a highWatermark for another session', async () => {
+  it('⑳b refuses a highWatermark for another session', async () => {
     const rig = await makeRig({
       agent: {
         overrideReplayDescriptor: () => ({
@@ -1086,7 +1086,7 @@ describe('replay descriptor consistency (spec §6.3)', () => {
     expect(rig.fake.activateCalls).toHaveLength(0)
   })
 
-  it('③c refuses a highWatermark whose streamEpoch differs from fromCursor', async () => {
+  it('⑳c refuses a highWatermark whose streamEpoch differs from fromCursor', async () => {
     const rig = await makeRig({
       agent: {
         overrideReplayDescriptor: () => ({
@@ -1101,7 +1101,7 @@ describe('replay descriptor consistency (spec §6.3)', () => {
     expect(rig.fake.activateCalls).toHaveLength(0)
   })
 
-  it('③d refuses a highWatermark behind fromCursor', async () => {
+  it('⑳d refuses a highWatermark behind fromCursor', async () => {
     const rig = await makeRig({
       agent: {
         watermark: 5,
@@ -1117,7 +1117,7 @@ describe('replay descriptor consistency (spec §6.3)', () => {
     expect(rig.fake.activateCalls).toHaveLength(0)
   })
 
-  it('③e refuses a fromCursor whose streamEpoch is not the requested one, even when the watermark agrees', async () => {
+  it('⑳e refuses a fromCursor whose streamEpoch is not the requested one, even when the watermark agrees', async () => {
     const rig = await makeRig({
       agent: {
         overrideReplayDescriptor: () => ({
@@ -1132,12 +1132,25 @@ describe('replay descriptor consistency (spec §6.3)', () => {
     expect(rig.fake.activateCalls).toHaveLength(0)
   })
 
-  it('③f accepts a consistent descriptor (control)', async () => {
+  it('⑳f accepts a consistent descriptor (control)', async () => {
     const rig = await makeRig({
       agent: { overrideReplayDescriptor: (descriptor) => descriptor },
     })
     await rig.subs.ensure('s1', cursor('s1', 0))
     expect(rig.fake.activateCalls).toHaveLength(1)
     expect(rig.fake.activateCalls[0]!.ok).toBe(true)
+  })
+
+  it('⑳g refuses a non-canonical decimal seq as malformed before activating', async () => {
+    const rig = await makeRig({
+      agent: {
+        overrideReplayDescriptor: () => ({
+          fromCursor: cursor('s1', 0),
+          highWatermark: { sessionId: 's1', streamEpoch: 'epoch-1', seq: '01' },
+        }),
+      },
+    })
+    await expect(rig.subs.ensure('s1', cursor('s1', 0))).rejects.toThrow(/malformed replay descriptor/)
+    expect(rig.fake.activateCalls).toHaveLength(0)
   })
 })

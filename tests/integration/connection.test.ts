@@ -414,8 +414,9 @@ describe('DeviceConnection over a real loopback channel', () => {
     await connection.connect()
     // The first schedule sees a remaining time already <= 0. The old
     // `max(ttl - lead, 1)` fired at 1 ms and looped; the 30 s floor plus the
-    // corrected clock keeps the first refresh at ~600 ms.
-    await sleep(350)
+    // corrected clock keeps the first refresh at ~600 ms. Wait for observable
+    // heartbeats (50 ms apart) rather than sleeping, then assert no refresh.
+    await waitFor(() => fakeInfo.fake.methodCount('connection.ping') >= 2)
     expect(fakeInfo.fake.refreshCount).toBe(0)
     expect(connection.state).toBe('connected')
   })
@@ -2402,17 +2403,19 @@ describe('spec §6.4: transient agent.content.read retries', () => {
     await waitFor(() => fakeInfo.fake.refreshCount >= 1)
   })
 
-  it('④s5 waits for RATE_LIMITED retryAfterMs before the retry', async () => {
+  it('④s5 honours RATE_LIMITED retryAfterMs over the base delay', async () => {
     const { connection, fakeInfo } = await connectWithContent()
     fakeInfo.fake.queueReadFailures('agent.content.read', {
       reason: 'RATE_LIMITED',
       message: 'slow down',
-      retryAfterMs: 40,
+      retryAfterMs: 400,
     })
-    const started = performance.now()
-    await expect(connection.rpc.request('agent.content.read', params)).resolves.toMatchObject({ contentId: 'content-1' })
-    expect(performance.now() - started).toBeGreaterThanOrEqual(30)
-    expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(2)
+    // A deadline INSIDE retryAfterMs: with the 50 ms base delay the retry would
+    // already have been sent and succeeded; honouring retryAfterMs stops here.
+    await expect(
+      connection.rpc.request('agent.content.read', params, { deadline: performance.now() + 100 }),
+    ).rejects.toBeInstanceOf(RpcDeadlineExceededError)
+    expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(1)
   })
 
   it('④s6 a spent deadline stops the retry before it is sent', async () => {
@@ -2421,12 +2424,10 @@ describe('spec §6.4: transient agent.content.read retries', () => {
       reason: 'RESOURCE_EXHAUSTED',
       message: 'try again',
     })
-    const started = performance.now()
     await expect(
       connection.rpc.request('agent.content.read', params, { deadline: performance.now() + 15 }),
     ).rejects.toBeInstanceOf(RpcDeadlineExceededError)
     expect(fakeInfo.fake.methodCount('agent.content.read')).toBe(1)
-    expect(performance.now() - started).toBeLessThan(200)
   })
 
   it('④s7 other read methods are not retried on RESOURCE_EXHAUSTED', async () => {

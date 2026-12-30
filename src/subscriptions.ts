@@ -794,7 +794,12 @@ export class SessionSubscriptions {
     }
     const cursor = readCursor(result['fromCursor'])
     const highWatermark = readCursor(result['highWatermark'])
-    if (cursor === undefined || highWatermark === undefined) {
+    if (
+      cursor === undefined ||
+      highWatermark === undefined ||
+      decimalSeq(cursor.seq) === undefined ||
+      decimalSeq(highWatermark.seq) === undefined
+    ) {
       throw new Error(`agent.sessions.subscribe returned a malformed replay descriptor for ${sessionId}`)
     }
     const mismatch = replayMismatch(cursor, highWatermark, fromCursor, sessionId)

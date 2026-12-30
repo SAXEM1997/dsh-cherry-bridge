@@ -482,6 +482,11 @@ export interface FakeAgentOptions {
   messages?: FakeMessageRecord[]
   /** `agent.messages.list` first-page `userTurnCount` (absent when unset). */
   userTurnCount?: number
+  /**
+   * `agent.messages.list` `userTurnCount` attached to LATER pages only (a peer
+   * violating the "first page only" convention, #469 review).
+   */
+  userTurnCountLate?: number
   /** Bytes served by `agent.avatars.read`, keyed by digest (absent digest → NOT_FOUND). */
   avatars?: Record<string, { mediaType: 'image/webp' | 'image/png'; bytes: Uint8Array }>
   /**
@@ -4074,6 +4079,10 @@ export class FakeCherry {
     const userTurnCount = this.#agent().userTurnCount
     if (params['cursor'] === undefined && userTurnCount !== undefined) {
       return { ...page, userTurnCount }
+    }
+    const lateTurnCount = this.#agent().userTurnCountLate
+    if (params['cursor'] !== undefined && lateTurnCount !== undefined) {
+      return { ...page, userTurnCount: lateTurnCount }
     }
     return page
   }

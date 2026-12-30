@@ -331,6 +331,42 @@ describe('read-only cherry tools over a real loopback channel', () => {
     expect('userTurnCount' in result).toBe(false)
   })
 
+  it('④zc cherry_read ignores a userTurnCount that only arrives on a later page', async () => {
+    const rig = await makeRig({
+      agent: {
+        // Force a second page so a non-conforming peer can attach the field late.
+        maxPageSize: 1,
+        sessions: [
+          { sessionId: 's-1', agentId: 'agent-1', workspaceId: 'ws-1', title: 'Hello', historyRevision: '1000' },
+        ],
+        messages: [
+          {
+            messageId: 'm-1',
+            revision: '1001',
+            role: 'user',
+            status: 'success',
+            parts: [{ kind: 'text', text: 'hello' }],
+          },
+          {
+            messageId: 'm-2',
+            revision: '1002',
+            role: 'assistant',
+            status: 'success',
+            parts: [{ kind: 'text', text: 'hi' }],
+          },
+        ],
+        userTurnCountLate: 42,
+      },
+    })
+
+    const result = (await rig.call('cherry_read', { device: 'dev-A', sessionId: 's-1', limit: 2 })) as Record<
+      string,
+      unknown
+    >
+    expect(rig.fake.readCallsFor('agent.messages.list')).toHaveLength(2)
+    expect('userTurnCount' in result).toBe(false)
+  })
+
   it('②a cherry_agents aggregates ten 16-item pages into the 150-item aggregate, clamping each page to the byte-safe page budget', async () => {
     // The peer holds 150 agents. A per-page limit of `pageItems` (100) would
     // ask for a page whose serialized record can exceed the transport's 64 KiB
@@ -4534,14 +4570,23 @@ describe('issue #365: concurrent reads of one ref share a single walk', () => {
 // issue #469 T7: agent avatars on cherry_agents (protocol 0.14.0)
 // ---------------------------------------------------------------------------
 
-/** A tiny byte string + its digest, standing in for an avatar image. */
-function avatarBytes(): { bytes: Buffer; digest: string } {
-  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03])
+/** Two valid 1x1 PNGs (69 bytes each), so a saved avatar is a decodable image. */
+const AVATAR_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC',
+  'base64',
+)
+const OTHER_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNg+M8AAAICAQBF9FLUAAAAAElFTkSuQmCC',
+  'base64',
+)
+
+/** A valid PNG + its true sha256 digest, standing in for an avatar image. */
+function avatarBytes(bytes: Buffer = AVATAR_PNG): { bytes: Buffer; digest: string } {
   return { bytes, digest: createHash('sha256').update(bytes).digest('hex') }
 }
 
 describe('issue #469 T7: cherry_agents includeAvatars', () => {
-  it('⑦a includeAvatars reads the light avatar, saves it, and renders an image block', async () => {
+  it('⑲a includeAvatars reads the light avatar, saves it, and renders an image block', async () => {
     const { bytes, digest } = avatarBytes()
     const attachments = fakeAttachments()
     const llm = fakeLlm()
@@ -4581,7 +4626,7 @@ describe('issue #469 T7: cherry_agents includeAvatars', () => {
     expect(blocks.filter((block) => block.type === 'image')).toHaveLength(1)
   })
 
-  it('⑦b includeAvatars without the hello bit answers unsupported before any list call', async () => {
+  it('⑲b includeAvatars without the hello bit answers unsupported before any list call', async () => {
     const { bytes, digest } = avatarBytes()
     const rig = await makeRig(
       {
@@ -4604,7 +4649,7 @@ describe('issue #469 T7: cherry_agents includeAvatars', () => {
     expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
   })
 
-  it('⑦c includeAvatars without a host attachment service answers unsupported before device work', async () => {
+  it('⑲c includeAvatars without a host attachment service answers unsupported before device work', async () => {
     const { bytes, digest } = avatarBytes()
     const rig = await makeRig({
       hello: { capabilities: { agentAvatarsVersion: 1 } },
@@ -4625,7 +4670,7 @@ describe('issue #469 T7: cherry_agents includeAvatars', () => {
     expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
   })
 
-  it('⑦d includeAvatars on a text-only route is refused before any avatar byte is fetched', async () => {
+  it('⑲d includeAvatars on a text-only route is refused before any avatar byte is fetched', async () => {
     const { bytes, digest } = avatarBytes()
     const rig = await makeRig(
       {
@@ -4646,8 +4691,8 @@ describe('issue #469 T7: cherry_agents includeAvatars', () => {
     expect(rig.fake.methodCount('agent.avatars.read')).toBe(0)
   })
 
-  it('⑦e a digest mismatch degrades that avatar, not the listing', async () => {
-    const { bytes, digest } = avatarBytes()
+  it('⑲e a digest mismatch degrades that avatar, not the listing', async () => {
+    const { digest } = avatarBytes()
     const attachments = fakeAttachments()
     const rig = await makeRig(
       {
@@ -4656,8 +4701,8 @@ describe('issue #469 T7: cherry_agents includeAvatars', () => {
           agents: [
             { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
           ],
-          // The bytes do not hash to the digest the descriptor advertised.
-          avatars: { [digest]: { mediaType: 'image/png', bytes: Buffer.from([1, 2, 3, 4]) } },
+          // Valid PNG bytes that do not hash to the digest the descriptor advertised.
+          avatars: { [digest]: { mediaType: 'image/png', bytes: OTHER_PNG } },
         },
       },
       { attachments: attachments.service, llm: fakeLlm() },
@@ -4673,29 +4718,18 @@ describe('issue #469 T7: cherry_agents includeAvatars', () => {
     expect(attachments.saved).toHaveLength(0)
   })
 
-  it('⑦f the per-call image budget omits avatars past the cap', async () => {
-    const first = avatarBytes()
-    const second = avatarBytes()
-    // A second distinct byte string so its digest differs.
-    const secondBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x09, 0x09])
-    const secondDigest = createHash('sha256').update(secondBytes).digest('hex')
+  it('⑲f the per-call image budget omits avatars past the cap', async () => {
+    const { bytes, digest } = avatarBytes()
     const attachments = fakeAttachments()
     const rig = await makeRig(
       {
         hello: { capabilities: { agentAvatarsVersion: 1 } },
         agent: {
           agents: [
-            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: first.digest } },
-            {
-              agentId: 'agent-2',
-              name: 'Agent Two',
-              avatar: { mediaType: 'image/png', lightDigest: secondDigest },
-            },
+            { agentId: 'agent-1', name: 'Agent One', avatar: { mediaType: 'image/png', lightDigest: digest } },
+            { agentId: 'agent-2', name: 'Agent Two', avatar: { mediaType: 'image/png', lightDigest: digest } },
           ],
-          avatars: {
-            [first.digest]: { mediaType: 'image/png', bytes: first.bytes },
-            [secondDigest]: { mediaType: 'image/png', bytes: secondBytes },
-          },
+          avatars: { [digest]: { mediaType: 'image/png', bytes } },
         },
       },
       { engine: { readImagesPerCall: 1 }, attachments: attachments.service, llm: fakeLlm() },
@@ -4712,10 +4746,9 @@ describe('issue #469 T7: cherry_agents includeAvatars', () => {
     expect(result.items[0]!.avatarImage).toHaveProperty('attachmentId')
     expect(result.items[1]!.avatarImage).toEqual({ omitted: 'cap' })
     expect(rig.fake.methodCount('agent.avatars.read')).toBe(1)
-    expect(second.bytes.length).toBeGreaterThan(0)
   })
 
-  it('⑦g without includeAvatars the listing is unchanged and needs no capability, store or image route', async () => {
+  it('⑲g without includeAvatars the listing is unchanged and needs no capability, store or image route', async () => {
     const { digest } = avatarBytes()
     const rig = await makeRig({
       agent: {
