@@ -70,11 +70,10 @@ candidates — see [Device archive](#device-archive-schemeport-per-host).
 
 **Relay dialing (#438).** `@cherrystudio/relay-client@0.1.0` (pinned; deps
 `relay-protocol` + `@libp2p/utils`) reaches a desktop with no public address.
-It declares **no license** (`relay-client` and `relay-protocol` alike; the
+It declares **no license** (`relay-client` and `relay-protocol` alike;
 protocol/transport pins are MIT) — accepted: both are Cherry first-party
-packages pulled from the public registry, never redistributed by this tarball
-(they are `dependencies`, externalized in `dist`); the answer is an upstream
-license. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
+packages from the public registry, never redistributed by this tarball; the
+answer is an upstream license. `connection.endpoints` carries `relay:{origin,targetId}`; QR v4 may be
 relay-ONLY (`endpoints: []`). Dial order: every direct candidate, THEN the relay
 once (a relay-only record walks straight to it) — and the DIRECT phase is
 bounded to ONE connect timeout when a relay exists: no candidate STARTS on a
@@ -144,6 +143,12 @@ These are load-bearing; the code comments are the long version.
   with the **original `commandId`**, and the desktop's command ledger replays
   the original receipt. Only the same id with a *different* body is an
   idempotency conflict.
+- A **transient content read** is retried twice (spec §6.4): `agent.content.read`
+  only, on `RATE_LIMITED` / `TOKEN_EXPIRED` / `RESOURCE_EXHAUSTED` unless
+  `details.retryable: false`, waiting 50 ms then 150 ms (`RATE_LIMITED`
+  `retryAfterMs` wins, ≤ 5 s). Each retry re-takes the pacing admission and
+  honours the caller's deadline; a spent deadline stops it. Final classification
+  is unchanged (`RATE_LIMITED` fails the whole read; the others degrade the part).
 
 ### Uploads: binary chunks on the same channel
 
@@ -185,8 +190,8 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
 ### Memory: 32 MiB per ref, ~3× assembly, 4 refs at once
 
 - `MAX_EXTERNALIZED_BYTES` = 32 MiB caps **one `{ref}`**, the same ceiling the
-  official client applies. It is a refusal to start a walk that could never
-  finish, not a proof about the content. A part above it is `unavailable`.
+  official client applies. A refusal to start a walk that could never finish,
+  not a proof about the content. A part above it is `unavailable`.
 - Assembling one ref's content holds roughly **3× its size** at peak: the
   decoded slices, the single concatenation the digest and decoder need, and
   the decoded string. That is the price of never hashing a mutable buffer.
@@ -198,14 +203,12 @@ hello `agentUploadsVersion:1` is `limits.uploads`; absent refuses attachments.
   **4 × 3 × 32 MiB = 384 MiB worst case**, and in ordinary traffic
   `4 × 3 × (the declared size)`.
   It bounds what is ASSEMBLED, not everything resident: the caller keeps the
-  finished content OUTSIDE this product (up to one message per concurrent read;
-  `AGGREGATE_BYTES` is judged between messages), plus the parts cache's 32 MiB
-  per device.
+  finished content OUTSIDE this product (up to one message per concurrent read),
+  plus the parts cache's 32 MiB per device.
 - **A slice window does not change that peak (#329).** Slices are decoded as
   they are CONSUMED, so the 3× stands per content; the window costs at most 8
-  undecoded slices, fills only by PREDICTION (a run of full contiguous slices
-  fixes the stride, any deviation DISCARDS it), and is never awaited, only
-  pre-observed. Its effective width is `min(8, reported / 2)`.
+  undecoded slices, fills only by prediction of a full contiguous run, and is
+  never awaited, only pre-observed. Its effective width is `min(8, reported / 2)`.
 - **The gate's boundary with the deadline (issue #21).** While a caller is
   QUEUED it honours its budget: at the deadline it leaves the queue and fails
   (`ContentGateTimeoutError` → the part degrades to `unavailable`). A slot that
@@ -332,8 +335,8 @@ at all: since #12 a read whose link dies waits up to `transportRetryWaitMs`
   spends an admission and a round trip, and between messages so one message's
   parts walk cannot start with no time left. One bound is left over: a request
   ALREADY queued for its pacing slot is released by the limiter, so it can be
-  refused up to one `#minGapMs` late (36 ms shared, 5 ms content). Refusing it
-  earlier needs deadline-aware pacing — a separate piece of work.
+  refused up to one `#minGapMs` late (36 ms shared, 5 ms content); refusing it
+  earlier needs deadline-aware pacing.
 - **A spent budget is a STOP, not a failure.** The message walk and the parts
   walk stop where they are and report `'deadline'` — the third
   `truncationReason`, beside `'limit'` and `'aggregate-bytes'` — and the content
@@ -449,21 +452,18 @@ and `cherry_interactions` counts pre-filter rows against `limit`.
   shared with `cherry_read`'s `messagesResumeCursor`) is enforced by the parser and
   stated in the parameter's DESCRIPTION, never as a `maxLength` keyword: the
   host's enforced parameter subset has none (issue #219).
-- **The checksum is the load-bearing half of that change, not the length.** The
-  position is the one field no structural check can validate: over 20,000 random
+- **The checksum is the load-bearing half, not the length.** Over 20,000 random
   single-character corruptions of the old base64-JSON token, **28.7% were
   accepted with a different position**, and the desktop's decoders
   (`decodePinnedListCursor`, `decodeListCursor`) fall back to the FIRST page for
-  a position they cannot parse — "continue from here" became the newest page
-  presented as older history. Every single-character corruption is now refused
+  a position they cannot parse. Every single-character corruption is now refused
   locally, and the token is 225 → ~100 characters on the sessions worst case.
 - **Two faces, two prefixes (issue #72).** The message face owns `cursor:` /
   `after:`; the list face owns `list:`. They must stay disjoint: while they
   shared one prefix, a list token replayed as `messagesResumeCursor` was a legal
   message cursor and was forwarded to the desktop, which serves its FIRST page
-  for a position it cannot parse. Each face now refuses the other's prefix with
-  a message naming the mistake where the prefix identifies the other face (a bare `after:` on a list
-  tool gets the generic "must be a `list:` token" verdict).
+  for a position it cannot parse. Each face refuses the other's prefix with a
+  message naming the mistake where the prefix identifies the other face.
   The two exceptions are about OUR OWN retired formats, never about the peer's:
   a v1 list token is recognised by DECODING it (it lived under `cursor:` and its
   payload is colon-free base64url, so the message face would otherwise forward
@@ -971,7 +971,7 @@ refuse; (3) `Origin` present and not same-origin with `Host` → refuse;
   rendezvous/framing contract (`@cherrystudio/relay-client`,
   `@cherrystudio/relay-protocol`); relay dialing is #438 (implemented, `@cherrystudio/relay-client@0.1.0` pinned).
 
-**Verified desktop range: 2.1.4 → 2.2.8.** mDNS, protocol versions (`[1]`) and
+**Verified desktop range: 2.1.4 → 2.2.8.** mDNS, protocol versions and
 Noise saw **zero changes**; 2.2.1 first REGISTERS the five `agent.tasks.*`
 handlers, 2.2.2 stamps 0.8.0 / 0.2.6 behind them, 2.2.5 lifts the packages to
 0.10.0 / 0.2.8 additively; pairing only ADDED the v3 QR arm, then v4.

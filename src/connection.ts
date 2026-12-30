@@ -537,6 +537,41 @@ function rateLimitWaitMs(refusal: JsonRpcRequestError): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 0
   return Math.min(raw, RATE_LIMIT_MAX_WAIT_MS)
 }
+
+/**
+ * The App's content-read retry cadence (spec §6.4): after a transient refusal
+ * the read waits 50 ms, then 150 ms before the next attempt — three attempts
+ * in total. `retryAfterMs` from the peer lengthens a `RATE_LIMITED` wait, capped
+ * at {@link CONTENT_READ_RETRY_AFTER_MAX_MS}.
+ */
+const CONTENT_READ_RETRY_DELAYS_MS: readonly number[] = [50, 150]
+const CONTENT_READ_RETRY_AFTER_MAX_MS = 5_000
+
+/**
+ * How long to wait before retrying `agent.content.read` after `error`, or
+ * undefined when it is not a transient refusal. Only the three reasons the
+ * official client treats as retryable qualify, and a peer that says
+ * `details.retryable: false` is final — no retry.
+ */
+function contentReadRetryWaitMs(error: unknown, attempt: number): number | undefined {
+  if (!(error instanceof JsonRpcRequestError)) return undefined
+  const data = error.data
+  if (typeof data !== 'object' || data === null) return undefined
+  const record = data as Record<string, unknown>
+  const reason = record['reason']
+  if (reason !== 'RATE_LIMITED' && reason !== 'TOKEN_EXPIRED' && reason !== 'RESOURCE_EXHAUSTED') return undefined
+  const details = record['details']
+  if (typeof details === 'object' && details !== null && (details as Record<string, unknown>)['retryable'] === false) {
+    return undefined
+  }
+  const base = CONTENT_READ_RETRY_DELAYS_MS[attempt]
+  if (base === undefined) return undefined
+  if (reason !== 'RATE_LIMITED') return base
+  const raw = record['retryAfterMs']
+  const after =
+    typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.min(raw, CONTENT_READ_RETRY_AFTER_MAX_MS) : 0
+  return Math.max(base, after)
+}
 /**
  * The read methods whose transport loss may be replayed automatically.
  *
@@ -2823,6 +2858,30 @@ export class DeviceConnection {
   }
 
   /**
+   * Wait before retrying a transient content read (spec §6.4). The wait is
+   * charged to the caller's deadline: with a budget it is capped to what is
+   * left and the deadline is re-judged after it (`deadlineSpent` is captured
+   * BEFORE the timer, so an early timer cannot launder a spent budget into
+   * "ok" — the same race `clampedByDeadline` exists to avoid). A teardown
+   * during the wait reports `lost`: the caller's error was the peer's refusal,
+   * not ours to convert into a deadline.
+   */
+  async #waitForContentReadRetry(
+    waitMs: number,
+    opts: JsonRpcRequestOptions | undefined,
+  ): Promise<'ok' | 'deadline' | 'lost'> {
+    if (!this.#running || this.#state !== 'connected') return 'lost'
+    const remaining = this.#remainingMs(opts)
+    if (remaining !== undefined && remaining <= 0) return 'deadline'
+    const wait = Math.min(waitMs, remaining ?? Number.POSITIVE_INFINITY)
+    const deadlineSpent = remaining !== undefined && waitMs >= remaining
+    if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait))
+    if (!this.#running || this.#state !== 'connected') return 'lost'
+    if (deadlineSpent || this.#deadlinePassed(opts)) return 'deadline'
+    return 'ok'
+  }
+
+  /**
    * Business request: offline fail-fast, then rate smoothing, then the rpc window.
    *
    * A caller-supplied `deadline` ({@link JsonRpcRequestOptions}) bounds EVERY
@@ -2864,26 +2923,43 @@ export class DeviceConnection {
     // `{device, state}` face this method promises. Re-judge the state AFTER the
     // wait; the checks below are ordered so the structured error always wins.
     await this.#limiter.acquire(method)
-    const link = this.#link
-    if (this.#state !== 'connected' || link === undefined) {
-      console.warn(`[cherry-remote] request "${method}" rejected: device ${this.record.deviceId} is ${this.#state}`)
-      throw new DeviceUnavailableError(this.record.deviceId, this.#state)
-    }
-    // The admission itself costs time (up to a whole rate window), so the
-    // deadline is re-judged after it, and only once the structured state error
-    // above has had its chance to win: issuing here would spend a request whose
-    // answer the caller has no budget left to use.
-    if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method)
-    try {
-      return await link.client.request<T>(method, params, opts)
-    } catch (error) {
-      // An expired token is refreshed in the background, but the caller's
-      // request still fails: replaying an arbitrary business call after a
-      // token swap is not our decision to make (a command would be unsafe).
-      this.#noteTokenExpired(error, method)
-      const refusal = rateLimitRefusal(error)
-      if (refusal !== undefined) return await this.#replayAfterRateLimit(refusal, method, params, opts)
-      if (!this.#isTransportLoss(error)) throw error
+    // A content read may be attempted up to three times (spec §6.4); every
+    // other method takes exactly one pass. Each retry re-takes the pacing
+    // admission and re-judges the link state and the deadline, because the
+    // wait is a real arrival and a teardown during it must not be ridden.
+    for (let attempt = 0; ; attempt += 1) {
+      const link = this.#link
+      if (this.#state !== 'connected' || link === undefined) {
+        console.warn(`[cherry-remote] request "${method}" rejected: device ${this.record.deviceId} is ${this.#state}`)
+        throw new DeviceUnavailableError(this.record.deviceId, this.#state)
+      }
+      // The admission itself costs time (up to a whole rate window), so the
+      // deadline is re-judged after it, and only once the structured state error
+      // above has had its chance to win: issuing here would spend a request whose
+      // answer the caller has no budget left to use.
+      if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method)
+      try {
+        return await link.client.request<T>(method, params, opts)
+      } catch (error) {
+        // An expired token is refreshed in the background, but the caller's
+        // request still fails: replaying an arbitrary business call after a
+        // token swap is not our decision to make (a command would be unsafe).
+        this.#noteTokenExpired(error, method)
+        const contentWait = method === 'agent.content.read' ? contentReadRetryWaitMs(error, attempt) : undefined
+        if (contentWait !== undefined) {
+          const waited = await this.#waitForContentReadRetry(contentWait, opts)
+          if (waited === 'deadline') throw new RpcDeadlineExceededError(this.record.deviceId, method)
+          if (waited === 'lost') throw error
+          await this.#limiter.acquire(method)
+          continue
+        }
+        const refusal = rateLimitRefusal(error)
+        // A content read's RATE_LIMITED verdict belongs to the retry loop
+        // above alone: once the attempts are spent (or `retryable:false`), the
+        // verdict stands — the old extra replay must not make a fourth call.
+        if (method === 'agent.content.read' && refusal !== undefined) throw error
+        if (refusal !== undefined) return await this.#replayAfterRateLimit(refusal, method, params, opts)
+        if (!this.#isTransportLoss(error)) throw error
       // Reported with the state the request DIED in ('connected'): the
       // supervisor has not necessarily observed the loss yet, and naming the
       // stale state would send a caller looking for an offline device when the
@@ -2968,6 +3044,7 @@ export class DeviceConnection {
           throw lost
         }
         throw error
+      }
       }
     }
   }

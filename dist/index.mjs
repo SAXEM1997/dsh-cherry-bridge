@@ -3415,6 +3415,35 @@ function rateLimitWaitMs(refusal) {
 	return Math.min(raw, RATE_LIMIT_MAX_WAIT_MS);
 }
 /**
+* The App's content-read retry cadence (spec §6.4): after a transient refusal
+* the read waits 50 ms, then 150 ms before the next attempt — three attempts
+* in total. `retryAfterMs` from the peer lengthens a `RATE_LIMITED` wait, capped
+* at {@link CONTENT_READ_RETRY_AFTER_MAX_MS}.
+*/
+const CONTENT_READ_RETRY_DELAYS_MS = [50, 150];
+const CONTENT_READ_RETRY_AFTER_MAX_MS = 5e3;
+/**
+* How long to wait before retrying `agent.content.read` after `error`, or
+* undefined when it is not a transient refusal. Only the three reasons the
+* official client treats as retryable qualify, and a peer that says
+* `details.retryable: false` is final — no retry.
+*/
+function contentReadRetryWaitMs(error, attempt) {
+	if (!(error instanceof JsonRpcRequestError)) return void 0;
+	const data = error.data;
+	if (typeof data !== "object" || data === null) return void 0;
+	const record = data;
+	const reason = record["reason"];
+	if (reason !== "RATE_LIMITED" && reason !== "TOKEN_EXPIRED" && reason !== "RESOURCE_EXHAUSTED") return void 0;
+	const details = record["details"];
+	if (typeof details === "object" && details !== null && details["retryable"] === false) return;
+	const base = CONTENT_READ_RETRY_DELAYS_MS[attempt];
+	if (base === void 0) return void 0;
+	if (reason !== "RATE_LIMITED") return base;
+	const raw = record["retryAfterMs"];
+	return Math.max(base, typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.min(raw, CONTENT_READ_RETRY_AFTER_MAX_MS) : 0);
+}
+/**
 * The read methods whose transport loss may be replayed automatically.
 *
 * Two entries are DEAD today and are kept deliberately, so a future call site
@@ -4961,6 +4990,26 @@ var DeviceConnection = class {
 		return remaining !== void 0 && remaining <= 0;
 	}
 	/**
+	* Wait before retrying a transient content read (spec §6.4). The wait is
+	* charged to the caller's deadline: with a budget it is capped to what is
+	* left and the deadline is re-judged after it (`deadlineSpent` is captured
+	* BEFORE the timer, so an early timer cannot launder a spent budget into
+	* "ok" — the same race `clampedByDeadline` exists to avoid). A teardown
+	* during the wait reports `lost`: the caller's error was the peer's refusal,
+	* not ours to convert into a deadline.
+	*/
+	async #waitForContentReadRetry(waitMs, opts) {
+		if (!this.#running || this.#state !== "connected") return "lost";
+		const remaining = this.#remainingMs(opts);
+		if (remaining !== void 0 && remaining <= 0) return "deadline";
+		const wait = Math.min(waitMs, remaining ?? Number.POSITIVE_INFINITY);
+		const deadlineSpent = remaining !== void 0 && waitMs >= remaining;
+		if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+		if (!this.#running || this.#state !== "connected") return "lost";
+		if (deadlineSpent || this.#deadlinePassed(opts)) return "deadline";
+		return "ok";
+	}
+	/**
 	* Business request: offline fail-fast, then rate smoothing, then the rpc window.
 	*
 	* A caller-supplied `deadline` ({@link JsonRpcRequestOptions}) bounds EVERY
@@ -4986,41 +5035,52 @@ var DeviceConnection = class {
 		}
 		if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method);
 		await this.#limiter.acquire(method);
-		const link = this.#link;
-		if (this.#state !== "connected" || link === void 0) {
-			console.warn(`[cherry-remote] request "${method}" rejected: device ${this.record.deviceId} is ${this.#state}`);
-			throw new DeviceUnavailableError(this.record.deviceId, this.#state);
-		}
-		if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method);
-		try {
-			return await link.client.request(method, params, opts);
-		} catch (error) {
-			this.#noteTokenExpired(error, method);
-			const refusal = rateLimitRefusal(error);
-			if (refusal !== void 0) return await this.#replayAfterRateLimit(refusal, method, params, opts);
-			if (!this.#isTransportLoss(error)) throw error;
-			const lost = new TransportLostError(this.record.deviceId, "connected", method, { cause: error });
-			if (!RETRYABLE_READ_METHODS.has(method) || !this.#running) throw lost;
-			const remaining = this.#remainingMs(opts);
-			if (remaining !== void 0 && remaining <= 0) throw new RpcDeadlineExceededError(this.record.deviceId, method);
-			const { waitMs, deadlineCapped } = reconnectWait(remaining, this.#transportRetryWaitMs);
-			console.warn(`[cherry-remote] request "${method}" lost its link in flight (device ${this.record.deviceId}); waiting up to ${Math.round(waitMs)}ms for a reconnect to replay it`);
-			const waited = await this.#awaitReconnect(waitMs, link.client);
-			if (waited.kind === "abandoned") throw lost;
-			if (waited.kind === "expired") {
-				if (deadlineCapped) throw new RpcDeadlineExceededError(this.record.deviceId, method);
-				throw lost;
+		for (let attempt = 0;; attempt += 1) {
+			const link = this.#link;
+			if (this.#state !== "connected" || link === void 0) {
+				console.warn(`[cherry-remote] request "${method}" rejected: device ${this.record.deviceId} is ${this.#state}`);
+				throw new DeviceUnavailableError(this.record.deviceId, this.#state);
 			}
-			const reconnected = waited;
-			if (reconnected.epoch !== this.#epoch) throw lost;
-			await this.#limiter.acquire(method);
-			if (!this.#running || this.#state !== "connected") throw lost;
 			if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method);
 			try {
-				return await reconnected.client.request(method, params, opts);
+				return await link.client.request(method, params, opts);
 			} catch (error) {
-				if (this.#isTransportLoss(error) || DISPOSED_RE.test(String(error?.message ?? ""))) throw lost;
-				throw error;
+				this.#noteTokenExpired(error, method);
+				const contentWait = method === "agent.content.read" ? contentReadRetryWaitMs(error, attempt) : void 0;
+				if (contentWait !== void 0) {
+					const waited = await this.#waitForContentReadRetry(contentWait, opts);
+					if (waited === "deadline") throw new RpcDeadlineExceededError(this.record.deviceId, method);
+					if (waited === "lost") throw error;
+					await this.#limiter.acquire(method);
+					continue;
+				}
+				const refusal = rateLimitRefusal(error);
+				if (method === "agent.content.read" && refusal !== void 0) throw error;
+				if (refusal !== void 0) return await this.#replayAfterRateLimit(refusal, method, params, opts);
+				if (!this.#isTransportLoss(error)) throw error;
+				const lost = new TransportLostError(this.record.deviceId, "connected", method, { cause: error });
+				if (!RETRYABLE_READ_METHODS.has(method) || !this.#running) throw lost;
+				const remaining = this.#remainingMs(opts);
+				if (remaining !== void 0 && remaining <= 0) throw new RpcDeadlineExceededError(this.record.deviceId, method);
+				const { waitMs, deadlineCapped } = reconnectWait(remaining, this.#transportRetryWaitMs);
+				console.warn(`[cherry-remote] request "${method}" lost its link in flight (device ${this.record.deviceId}); waiting up to ${Math.round(waitMs)}ms for a reconnect to replay it`);
+				const waited = await this.#awaitReconnect(waitMs, link.client);
+				if (waited.kind === "abandoned") throw lost;
+				if (waited.kind === "expired") {
+					if (deadlineCapped) throw new RpcDeadlineExceededError(this.record.deviceId, method);
+					throw lost;
+				}
+				const reconnected = waited;
+				if (reconnected.epoch !== this.#epoch) throw lost;
+				await this.#limiter.acquire(method);
+				if (!this.#running || this.#state !== "connected") throw lost;
+				if (this.#deadlinePassed(opts)) throw new RpcDeadlineExceededError(this.record.deviceId, method);
+				try {
+					return await reconnected.client.request(method, params, opts);
+				} catch (error) {
+					if (this.#isTransportLoss(error) || DISPOSED_RE.test(String(error?.message ?? ""))) throw lost;
+					throw error;
+				}
 			}
 		}
 	}

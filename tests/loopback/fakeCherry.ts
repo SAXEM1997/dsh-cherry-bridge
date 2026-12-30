@@ -1244,6 +1244,8 @@ export class FakeCherry {
   #readCalls: Array<{ method: string; params: Record<string, unknown> }> = []
   /** One-shot read-face failures, consumed by the first matching call. */
   #readFailNext: Map<string, FakeFailure>
+  /** FIFO one-shot READ failures; see queueReadFailures. */
+  #readFailureQueues = new Map<string, FakeFailure[]>()
   /** Parts-list calls served, and the one-shot refusal after N of them (#310). */
   #partsListCalls = 0
   #partsListFailureAfter: { count: number; failure: FakeFailure } | undefined
@@ -2090,6 +2092,18 @@ export class FakeCherry {
   /** Disarms {@link onArrival} for `method`. */
   clearArrivalObserver(method: string): void {
     this.#arrivalObservers.delete(method)
+  }
+
+  /**
+   * Queue a FIFO of one-shot failures for a READ method (spec §6.4): each
+   * `agent.content.read` consumes the head, then serves normally. Unlike
+   * `failNext` (one entry, replaced by a second call), this lets a retry test
+   * script two refusals followed by a success.
+   */
+  queueReadFailures(method: string, ...failures: FakeFailure[]): void {
+    const queue = this.#readFailureQueues.get(method) ?? []
+    queue.push(...failures)
+    this.#readFailureQueues.set(method, queue)
   }
 
   /**
@@ -3811,6 +3825,8 @@ export class FakeCherry {
     this.#readCalls.push({ method, params })
     const always = this.#agent().failAlways?.[method]
     if (always !== undefined) throw new FakeRpcError(always)
+    const queued = this.#readFailureQueues.get(method)?.shift()
+    if (queued !== undefined) throw new FakeRpcError(queued)
     const once = this.#readFailNext.get(method)
     if (once !== undefined) {
       this.#readFailNext.delete(method)

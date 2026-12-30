@@ -3061,12 +3061,12 @@ describe('issue #103: failure metadata on the shared projection', () => {
 })
 
 describe('issue #104: a rate-limited content read is not degraded', () => {
-  it('④z a RATE_LIMITED content read fails the WHOLE read after one replay, never an `unavailable` part', async () => {
+  it('④z a RATE_LIMITED content read fails the WHOLE read after the retry cadence, never an `unavailable` part', async () => {
     // A rate limit is SESSION-wide: if the slice is refused, the others will be
     // too. Degrading the part would hand back a "complete" message whose text
     // is silently empty — exactly the shape `incomplete` exists to prevent. The
-    // connection waits `retryAfterMs` and replays once; a second refusal ends
-    // the read.
+    // connection retries a transient content read twice (spec §6.4, the App's
+    // 50/150 ms cadence); a third refusal ends the read.
     const big = 'R'.repeat(30 * 1024)
     const rig = await makeRig({
       rateLimitMethods: ['agent.content.read'],
@@ -3102,8 +3102,8 @@ describe('issue #104: a rate-limited content read is not degraded', () => {
     // `commandId` — a read has neither a dispatch gate nor a ledger entry.
     expect((error as Error).message).not.toContain('this attempt was not applied')
     expect((error as Error).message).not.toContain('SAME commandId')
-    // The slice was refused and replayed exactly once; the second refusal ended it.
-    expect(rig.fake.methodCount('agent.content.read')).toBe(2)
+    // The slice was refused, retried twice, and the third refusal ended it.
+    expect(rig.fake.methodCount('agent.content.read')).toBe(3)
   })
 })
 
@@ -4473,12 +4473,12 @@ describe('issue #365: concurrent reads of one ref share a single walk', () => {
     ])
     expect(settled.map((entry) => entry.status)).toEqual(['rejected', 'rejected'])
     // ONE walk, and the count proves it. The shared walk asks for its first
-    // slice once and the connection replays that ONE `RATE_LIMITED` refusal
-    // (`#replayAfterRateLimit`), so a shared walk is 2 requests; two walks would
-    // be 4. Without this assertion the case proves only that both CALLS reject —
-    // a per-caller walk hits the same failing offset and rejects with the same
+    // slice three times — the first attempt plus the two content-read retries
+    // (spec §6.4) — so a shared walk is 3 requests; two walks would be 6.
+    // Without this assertion the case proves only that both CALLS reject — a
+    // per-caller walk hits the same failing offset and rejects with the same
     // words, so it would pass a broken implementation.
-    expect(rig.fake.contentReadsServed() - before).toBe(2)
+    expect(rig.fake.contentReadsServed() - before).toBe(3)
     for (const entry of settled) {
       expect((entry as PromiseRejectedResult).reason).toMatchObject({ message: expect.stringMatching(/shared walk is gone/i) })
     }
