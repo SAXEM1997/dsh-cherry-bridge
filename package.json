@@ -67,8 +67,8 @@
   },
   "dependencies": {
     "@cherrystudio/relay-client": "0.1.0",
-    "@cherrystudio/remote-protocol": "0.13.0",
-    "@cherrystudio/remote-transport": "0.3.0",
+    "@cherrystudio/remote-protocol": "0.14.1",
+    "@cherrystudio/remote-transport": "0.3.2",
     "@libp2p/peer-id": "6.0.15",
     "ws": "8.22.0",
     "zod": "4.3.4"

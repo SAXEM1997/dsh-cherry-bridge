@@ -16,16 +16,16 @@ Pinned at **exact versions**, no `^`, with contract assertions on the pins:
 
 | Package | Version |
 | --- | --- |
-| `@cherrystudio/remote-protocol` | `0.13.0` |
-| `@cherrystudio/remote-transport` | `0.3.0` |
+| `@cherrystudio/remote-protocol` | `0.14.1` |
+| `@cherrystudio/remote-transport` | `0.3.2` |
 | `ws` | `8.22.0` |
 | `zod` | `4.3.4` |
 
-Desktop versions ship: 2.2.7–2.2.8 → 0.13.0 / 0.3.0; 2.2.5 → 0.10.0 / 0.2.8;
-2.2.2 → 0.8.0 / 0.2.6; 2.1.8–2.1.10 → 0.7.0 / 0.2.5. The wire VERSION (`[1]`)
-is identical across all of them, and later releases only ADD surfaces (table
-below); the 0.13.0 bump (#437) is for QR v4 — a 0.10.0 client still speaks
-to 2.2.8.
+Desktop versions ship: 2.2.10–2.2.12 → 0.14.1 / 0.3.2; 2.2.7–2.2.9 → 0.13.0 / 0.3.0; 2.2.5 →
+0.10.0 / 0.2.8; 2.2.2 → 0.8.0 / 0.2.6; 2.1.8–2.1.10 → 0.7.0 / 0.2.5. The wire VERSION (`[1]`) is
+identical across all of them; later releases only ADD surfaces (table below); 0.14.0 adds
+`avatar` / `agent.avatars.read` / `userTurnCount`, 0.14.1 docs only, transport 0.3.2 only its
+protocol dependency.
 
 **Wire budget (from `remoteLimits` in the protocol package):**
 
@@ -37,9 +37,8 @@ to 2.2.8.
 | `unackedBytes` | 262,144 (256 KiB) | beyond this much un-acked delivery the peer HOLDS `agent.events`, terminal included; we ack at ¼ of it (hello value, else this) (#212) |
 
 Through 2.1.7 `pageItems: 100` fat parts produced a record the transport
-killed; the byte-safe clamps (`defaults.ts`: 4-bytes-per-char over the peer's
-4,096-char `INLINE_TEXT_LIMIT`, +2 KiB) fix it; the effective page size is
-`min(negotiated pageItems, clamp)`.
+killed; the byte-safe clamps (`defaults.ts`, over the peer's 4,096-char
+`INLINE_TEXT_LIMIT`) keep the effective page at `min(negotiated pageItems, clamp)`.
 
 **Upstream context (#21854, shipped in 2.1.8).** A `PAGE_ITEM_BYTES` budget
 (62,279) was added to every paged `agent.*.list` face; an item that cannot fit
@@ -281,8 +280,8 @@ this beside the cache).
   PROTOCOL violation, refused on EVERY page, terminal or not: `pageOf` types the
   field `array(item)`, so a page with no rows says `items: []`. Read as an empty
   page it loses a whole page silently — on a terminal page even as
-  `truncated: false`. The throw names the shape it got (`missing`, `null`, …)
-  and never the payload, and runs **before** the dropped-item bookkeeping.
+  `truncated: false`. The throw names the shape it got (`missing`, `null`, …),
+  never the payload, and runs **before** dropped-item bookkeeping.
 - **Cursors.** A non-advancing cursor is refused, and so is one that **loops
   back** to a served position (a `seen` set per walk). `MAX_AGGREGATE_PAGES`
   (10,000) backstops every other non-terminating shape.
@@ -407,9 +406,9 @@ anything else is refused **before any device work** — the real desktop
 come back as the newest page presented as "continued history".
 
 **An anchor the walk cannot find is loud.** When the terminal page arrives with
-the anchor unfound, the read throws naming the message id (it is probably gone),
-never an empty page that reads as "no older history"; a scan past
-`MAX_ANCHOR_SCAN_PAGES` (500 pages) throws for the same reason.
+the anchor unfound, the read throws naming the message id, never an empty page
+that reads as "no older history"; a scan past `MAX_ANCHOR_SCAN_PAGES` (500
+pages) throws too.
 
 **Every existing guard stays in force during a scan** — the stuck-cursor check,
 the cursor-cycle `seen` set, the consecutive-empty-page run (which counts the
