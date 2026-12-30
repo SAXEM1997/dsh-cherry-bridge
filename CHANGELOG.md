@@ -8,22 +8,40 @@ surface change.
 ## Compatibility
 
 Every release section states the Cherry Studio **desktop** range it was verified
-against; the range for the current tree is **2.1.4 – 2.2.8** (the `v3` pairing QR
+against; the range for the current tree is **2.1.4 – 2.2.12** (the `v3` pairing QR
 needs 2.1.8+, the `v2` QR works from 2.1.4, and the `v4` relay QR arrives with
 2.2.7). 2.2.2 and 2.2.5 are covered by the 0.4.0 and 0.4.4 smokes in
 `docs/e2e-checklist.md`, not by a full walk; 0.5.0 adds a protocol-level run
 against 2.2.5 there (model listing, a create with an explicit model, and the
 refusal of a model the desktop does not offer), and a 2.2.7-or-newer desktop was probed
 on 2026-12-11 (hello plus `connection.endpoints`; `relay: null` on a LAN-only
-desktop is itself the proof it is at least 2.2.7). This tree pins `@cherrystudio/remote-protocol` **0.13.0** with the
-transport at **0.3.0**: desktop 2.2.7–2.2.8 ship 0.13.0 / 0.3.0, 2.2.5 ships
+desktop is itself the proof it is at least 2.2.7). 0.8.0 adds a 2.2.12 smoke
+(`docs/e2e-checklist.md`: hello `avatars:1`, agents/tasks/sessions reads, a real
+`{ref}` content read, and a create → send → read round trip). This tree pins `@cherrystudio/remote-protocol` **0.14.1** with the
+transport at **0.3.2**: desktop 2.2.10–2.2.12 ship 0.14.1 / 0.3.2,
+2.2.7–2.2.9 ship 0.13.0 / 0.3.0, 2.2.5 ships
 0.10.0 / 0.2.8, 2.2.2 ships 0.8.0 / 0.2.6, 2.1.8–2.1.10 ship 0.7.0 / 0.2.5. The
 wire version stays `[1]` across the range and every later package release only
 ADDS surfaces — 0.8.0 `agent.tasks.*`, 0.10.0 `agent.models.list` with the
 optional `model` on `agent.sessions.create`, 0.13.0 the `v4` QR arm and the
-optional `relay` on `connection.endpoints` — so a 0.10.0 client still speaks to a
+optional `relay` on `connection.endpoints`, 0.14.0 `avatar` /
+`agent.avatars.read` / `userTurnCount` — so a 0.10.0 client still speaks to a
 2.2.8 desktop. Sections written before this convention do not carry the line;
 both READMEs state the same range for readers who never open this file.
+
+## v0.8.0 (2026-12-30)
+
+**中文**
+
+0.8.0 对齐 Cherry Studio 桌面端 2.2.10–2.2.12（协议 pin 0.14.1 / transport 0.3.2），采纳官方 App 0.7.1+ 的客户端加固策略（桌面时钟调度的 token 刷新、replay 描述符一致性校验、内容读取对瞬时失败重试两次、tasks 按方法降级），并新增 `taskId`、`userTurnCount` 与 `includeAvatars` 工具面。Cherry Studio 兼容范围扩至 2.1.4–2.2.12；DSH 端的最小版本不变。
+
+- #470 对齐 Cherry Studio 2.2.12：协议 pin 0.14.1 / 0.3.2；token 刷新按 `connection.ping` 的 `serverTime` 换算桌面时钟并加 30 s 下限，`TOKEN_EXPIRED` 触发单飞后台刷新；replay 描述符在 `activate` 前校验 `fromCursor`、`highWatermark` 与请求 cursor；`agent.content.read` 对 `RATE_LIMITED`/`TOKEN_EXPIRED`/`RESOURCE_EXHAUSTED` 重试两次（50 ms、150 ms，`retryAfterMs` 优先且封顶 5 s）；`agent.tasks.*` 的 `-32601` 只锁缺失的方法；`cherry_sessions` 接受 `taskId`，`cherry_read` 返回首页 `userTurnCount`，`cherry_agents` 通过 `includeAvatars` 取 light 头像。
+
+**English**
+
+0.8.0 aligns with Cherry Studio desktop 2.2.10–2.2.12 (protocol pin 0.14.1 / transport 0.3.2), adopts the official App 0.7.1+ client-hardening policies (token refresh scheduled on the desktop clock, replay-descriptor consistency checks, two retries for transient content reads, and per-method task degradation), and adds the `taskId`, `userTurnCount` and `includeAvatars` tool surface. The Cherry Studio compatibility range now spans 2.1.4–2.2.12; the DSH floor is unchanged.
+
+- #470 align with Cherry Studio 2.2.12: protocol pins 0.14.1 / 0.3.2; token refresh converts the desktop clock from `connection.ping` `serverTime` with a 30 s floor, and `TOKEN_EXPIRED` triggers a single-flight background refresh; replay descriptors are checked against `fromCursor`, `highWatermark` and the requested cursor before `activate`; `agent.content.read` retries `RATE_LIMITED`/`TOKEN_EXPIRED`/`RESOURCE_EXHAUSTED` twice (50 ms, 150 ms; `retryAfterMs` wins, capped at 5 s); a `-32601` on `agent.tasks.*` latches only the missing method; `cherry_sessions` accepts `taskId`, `cherry_read` returns the first-page `userTurnCount`, and `cherry_agents` fetches light avatars through `includeAvatars`.
 
 ## v0.7.2 (2026-12-27)
 
