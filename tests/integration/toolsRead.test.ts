@@ -286,6 +286,51 @@ describe('read-only cherry tools over a real loopback channel', () => {
     expect(rig.fake.connectionCount).toBe(1)
   })
 
+  it('④za cherry_read returns the first page\'s userTurnCount', async () => {
+    const rig = await makeRig({
+      agent: {
+        sessions: [
+          { sessionId: 's-1', agentId: 'agent-1', workspaceId: 'ws-1', title: 'Hello', historyRevision: '1000' },
+        ],
+        messages: [
+          {
+            messageId: 'm-1',
+            revision: '1001',
+            role: 'user',
+            status: 'success',
+            parts: [{ kind: 'text', text: 'hello' }],
+          },
+        ],
+        userTurnCount: 42,
+      },
+    })
+
+    const result = (await rig.call('cherry_read', { device: 'dev-A', sessionId: 's-1' })) as Record<string, unknown>
+    expect(result['userTurnCount']).toBe(42)
+  })
+
+  it('④zb cherry_read omits userTurnCount when the peer does not send it', async () => {
+    const rig = await makeRig({
+      agent: {
+        sessions: [
+          { sessionId: 's-1', agentId: 'agent-1', workspaceId: 'ws-1', title: 'Hello', historyRevision: '1000' },
+        ],
+        messages: [
+          {
+            messageId: 'm-1',
+            revision: '1001',
+            role: 'user',
+            status: 'success',
+            parts: [{ kind: 'text', text: 'hello' }],
+          },
+        ],
+      },
+    })
+
+    const result = (await rig.call('cherry_read', { device: 'dev-A', sessionId: 's-1' })) as Record<string, unknown>
+    expect('userTurnCount' in result).toBe(false)
+  })
+
   it('②a cherry_agents aggregates ten 16-item pages into the 150-item aggregate, clamping each page to the byte-safe page budget', async () => {
     // The peer holds 150 agents. A per-page limit of `pageItems` (100) would
     // ask for a page whose serialized record can exceed the transport's 64 KiB

@@ -480,6 +480,8 @@ export interface FakeAgentOptions {
    * the real peer.
    */
   messages?: FakeMessageRecord[]
+  /** `agent.messages.list` first-page `userTurnCount` (absent when unset). */
+  userTurnCount?: number
   /**
    * Page size the read faces use when a request omits `limit` (the real peer's
    * `DEFAULT_PAGE` is 20). Every reply is clamped to `remoteLimits.pageItems`
@@ -825,6 +827,8 @@ export interface FakeSessionRecord {
   historyRevision: string
   updatedAt?: string
   activeExecutionId?: string
+  /** The scheduled task this session is linked to (list filter, 2.2.12). */
+  taskId?: string
 }
 
 /**
@@ -3944,10 +3948,12 @@ export class FakeCherry {
       case 'agent.sessions.list': {
         const agentId = params['agentId'] as string | undefined
         const workspaceId = params['workspaceId'] as string | undefined
+        const taskId = params['taskId'] as string | undefined
         const items = (this.#agent().sessions ?? []).filter(
           (session) =>
             (agentId === undefined || session.agentId === agentId) &&
-            (workspaceId === undefined || session.workspaceId === workspaceId),
+            (workspaceId === undefined || session.workspaceId === workspaceId) &&
+            (taskId === undefined || session.taskId === taskId),
         )
         return this.#page(method, items.map((session) => this.#sessionSummary(session)), params)
       }
@@ -4048,6 +4054,10 @@ export class FakeCherry {
     }
     const page = this.#page(method, messages, params, this.#agent().maxMessagePageSize)
     this.#servedMessageRows.push(...page.items.map((row) => ({ ...row })))
+    const userTurnCount = this.#agent().userTurnCount
+    if (params['cursor'] === undefined && userTurnCount !== undefined) {
+      return { ...page, userTurnCount }
+    }
     return page
   }
 

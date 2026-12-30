@@ -766,6 +766,12 @@ export interface CherryReadSnapshot {
    * what stopped it. The loss is stated rather than repaired.
    */
   messagesResumeCursor?: string
+  /**
+   * How many user turns the session contains (protocol 0.14.0), taken from the
+   * FIRST page of `agent.messages.list`; absent when the peer did not send a
+   * non-negative safe integer.
+   */
+  userTurnCount?: number
 }
 
 /**
@@ -4247,8 +4253,8 @@ export class CherryToolEngine {
     return defineCherryTool({
       name: 'cherry_sessions',
       description:
-        'List an agent\'s sessions, optionally filtered by workspace. The `agentId` and ' +
-        '`workspaceId` filters pass straight through to the peer. Paginated: `limit` bounds ' +
+        'List an agent\'s sessions, optionally filtered by workspace or task. The `agentId`, ' +
+        '`workspaceId` and `taskId` filters pass straight through to the peer. Paginated: `limit` bounds ' +
         'the TOTAL across pages (default 100, max 1000) and is aggregated internally. ' +
         'A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran ' +
         'out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the ' +
@@ -4261,6 +4267,7 @@ export class CherryToolEngine {
           device: { type: 'string', description: 'Device selector: exact deviceId, or a unique prefix of a deviceId or display name.' },
           agentId: { type: 'string', description: 'Only sessions of this agent.' },
           workspaceId: { type: 'string', description: 'Only sessions in this registered workspace.' },
+          taskId: { type: 'string', description: 'Only sessions linked to this scheduled task.' },
           limit: {
             type: 'integer',
             description: `Maximum number of sessions to return in total across pages ${AGGREGATE_LIMIT_BOUNDS}.`,
@@ -4276,6 +4283,7 @@ export class CherryToolEngine {
         const { connection, record } = resolved.link
         const agentId = optionalString(args['agentId'])
         const workspaceId = optionalString(args['workspaceId'])
+        const taskId = optionalString(args['taskId'])
         // Filter passthrough: the params carry the caller's filters verbatim,
         // and `#aggregate` adds only `limit`/`cursor`. The SAME object is the
         // token's binding, so a replay with other filters cannot read another
@@ -4283,6 +4291,7 @@ export class CherryToolEngine {
         const params = {
           ...(agentId === undefined ? {} : { agentId }),
           ...(workspaceId === undefined ? {} : { workspaceId }),
+          ...(taskId === undefined ? {} : { taskId }),
         }
         const binding: ListResumeBinding = { method: 'agent.sessions.list', deviceId: record.deviceId, params }
         const resume = this.#listResume(args['cursor'], binding)
@@ -4792,11 +4801,20 @@ export class CherryToolEngine {
     // The paged-summaries dialect (issue #105) from the ONE helper both message
     // faces share: `partsMode` only for a peer whose hello advertised it.
     const messageList = messageListRequest(connection)
+    let userTurnCount: number | undefined
     const page = await this.#aggregate(
       connection,
       'agent.messages.list',
       { sessionId, historyRevision, ...messageList.params },
-      (result) => ({ ...arrayOf(result['items']), nextCursor: result['nextCursor'] }),
+      (result) => {
+        // First page only, per the protocol: `userTurnCount` rides the page
+        // that starts the walk; a later page's absence is not "unknown".
+        if (userTurnCount === undefined) {
+          const count = result['userTurnCount']
+          if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) userTurnCount = count
+        }
+        return { ...arrayOf(result['items']), nextCursor: result['nextCursor'] }
+      },
       {
         limit,
         safetyBound: MAX_AGGREGATE_LIMIT,
@@ -4885,6 +4903,7 @@ export class CherryToolEngine {
       //    `deadline` stop is a WAIT face's reason — `cherry_read` carries no
       //    deadline — so it is never this literal's.
       ...(truncated && resumeToken !== undefined ? { messagesResumeCursor: resumeToken } : {}),
+      ...(userTurnCount === undefined ? {} : { userTurnCount }),
     }
   }
 

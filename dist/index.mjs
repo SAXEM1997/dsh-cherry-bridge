@@ -10034,7 +10034,7 @@ var CherryToolEngine = class {
 	#sessionsTool() {
 		return defineCherryTool({
 			name: "cherry_sessions",
-			description: "List an agent's sessions, optionally filtered by workspace. The `agentId` and `workspaceId` filters pass straight through to the peer. Paginated: `limit` bounds the TOTAL across pages (default 100, max 1000) and is aggregated internally. A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same tool, device and filters to continue from that stop point (`limit` then bounds the next answer).",
+			description: "List an agent's sessions, optionally filtered by workspace or task. The `agentId`, `workspaceId` and `taskId` filters pass straight through to the peer. Paginated: `limit` bounds the TOTAL across pages (default 100, max 1000) and is aggregated internally. A truncated answer (`truncated` + `truncationReason`) stopped before the peer ran out (`limit` is your ceiling, `safety-bound` the 1000-item internal one). When the stop point can be named it carries `resumeCursor`: replay it as `cursor` with the same tool, device and filters to continue from that stop point (`limit` then bounds the next answer).",
 			parameters: {
 				type: "object",
 				properties: {
@@ -10049,6 +10049,10 @@ var CherryToolEngine = class {
 					workspaceId: {
 						type: "string",
 						description: "Only sessions in this registered workspace."
+					},
+					taskId: {
+						type: "string",
+						description: "Only sessions linked to this scheduled task."
 					},
 					limit: {
 						type: "integer",
@@ -10065,9 +10069,11 @@ var CherryToolEngine = class {
 				const { connection, record } = resolved.link;
 				const agentId = optionalString(args["agentId"]);
 				const workspaceId = optionalString(args["workspaceId"]);
+				const taskId = optionalString(args["taskId"]);
 				const params = {
 					...agentId === void 0 ? {} : { agentId },
-					...workspaceId === void 0 ? {} : { workspaceId }
+					...workspaceId === void 0 ? {} : { workspaceId },
+					...taskId === void 0 ? {} : { taskId }
 				};
 				const binding = {
 					method: "agent.sessions.list",
@@ -10444,14 +10450,21 @@ var CherryToolEngine = class {
 		const historyRevision = session["historyRevision"];
 		if (typeof historyRevision !== "string") throw new Error(`agent.sessions.get returned no historyRevision for session ${sessionId}`);
 		const messageList = messageListRequest(connection);
+		let userTurnCount;
 		const page = await this.#aggregate(connection, "agent.messages.list", {
 			sessionId,
 			historyRevision,
 			...messageList.params
-		}, (result) => ({
-			...arrayOf(result["items"]),
-			nextCursor: result["nextCursor"]
-		}), {
+		}, (result) => {
+			if (userTurnCount === void 0) {
+				const count = result["userTurnCount"];
+				if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) userTurnCount = count;
+			}
+			return {
+				...arrayOf(result["items"]),
+				nextCursor: result["nextCursor"]
+			};
+		}, {
 			limit,
 			safetyBound: MAX_AGGREGATE_LIMIT,
 			maxPerPage: messageList.maxPerPage,
@@ -10488,7 +10501,8 @@ var CherryToolEngine = class {
 			messages,
 			truncated,
 			...truncationReason === void 0 ? {} : { truncationReason },
-			...truncated && resumeToken !== void 0 ? { messagesResumeCursor: resumeToken } : {}
+			...truncated && resumeToken !== void 0 ? { messagesResumeCursor: resumeToken } : {},
+			...userTurnCount === void 0 ? {} : { userTurnCount }
 		};
 	}
 	/**
