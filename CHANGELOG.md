@@ -29,6 +29,20 @@ optional `relay` on `connection.endpoints`, 0.14.0 `avatar` /
 2.2.8 desktop. Sections written before this convention do not carry the line;
 both READMEs state the same range for readers who never open this file.
 
+## v0.8.1 (2026-12-31)
+
+**中文**
+
+0.8.1 更新设置页配对向导与 README 中的 Cherry Studio 页面与按钮命名（2.2.10 起页面为「手机遥控电脑 / Phone Remote」，2.2.7 起按钮为「配对手机 / Pair a phone」），并保留旧版「设备互联」「配对设备」标签以便旧桌面定位。协议、工具面与 DSH 版本范围不变，Cherry Studio 兼容范围仍为 2.1.4–2.2.12。
+
+- #473 更新设置页配对向导与 README 的 Cherry Studio 命名（2.2.10 页面 / 2.2.7 按钮，保留旧版标签）；在 `docs/e2e-checklist.md` 记录 2026-12-31 的 0.8.0 宿主路径复核。
+
+**English**
+
+0.8.1 updates the settings-page pairing guide and READMEs to Cherry Studio's page and button naming (the page is Phone Remote / 手机遥控电脑 from 2.2.10, and the button is Pair a phone / 配对手机 from 2.2.7), while keeping the legacy Device Connections / 设备互联 and Pair a device / 配对设备 labels so older desktops stay findable. The protocol, tool surface and DSH version range are unchanged; the Cherry Studio compatibility range remains 2.1.4–2.2.12.
+
+- #473 update the settings-page pairing guide and READMEs to Cherry Studio's naming (2.2.10 page, 2.2.7 button; legacy labels kept), and record the 2026-12-31 0.8.0 host-path verification in `docs/e2e-checklist.md`.
+
 ## v0.8.0 (2026-12-30)
 
 **中文**
