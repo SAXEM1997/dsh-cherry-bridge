@@ -15,7 +15,7 @@
    语言切换与降级 / **实验性子智能体（§H，默认关闭的功能必须在真机上走一遍打开→使用→关闭）**。
 
 > 准备：一台安装了 Cherry Studio 桌面的机器（与被测 DSH 同局域网），
-> 桌面端开好 remote access 并展示配对二维码；DSH 侧以插件方式装载
+> 桌面端打开「手机遥控电脑」（旧版「设置 → 设备互联」）并展示配对二维码；DSH 侧以插件方式装载
 > `dsh-cherry-bridge`（`dsh plugin --profile <name> add dsh-cherry-bridge`，
 > 或 profile 手工加行 + `cordis.patch.yml`）。
 >
@@ -123,7 +123,7 @@ schema 已允许 `interrupted`，所以客户端**必须**处理，但当前服�
 
 ### A. 配对
 
-- [ ] 桌面端打开 remote access →「添加设备」，屏幕上只显示**二维码**（界面本身不显示配对信息）。
+- [ ] 桌面端打开「手机遥控电脑」→ 点「配对手机」（旧版入口：「设置 → 设备互联」；更早版本按钮为「配对设备」），屏幕上只显示**二维码**（界面本身不显示配对信息）。
 - [ ] 用微信或浏览器**扫码**，确认扫码后的页面里显示配对信息（地址/端口/一次性邀请）。
 - [ ] 把该页面里的配对信息复制到设置页向导（或 `cherry_pair` 的 payload 参数）并提交。
 - [ ] **双向核对 6 位验证码**：`cherry_pair` 结果与设置页均醒目展示该码，人工与桌面端比对一致后再在桌面端批准。
@@ -802,3 +802,8 @@ Relay 的全部自动化证据在 loopback：`tests/loopback/fakeRelay.ts` 是�
 - **任务关联会话的 `taskId` 正例**：这台桌面没有任务会话。
 - **`-32601` 方法级锁存**、**内容读取重试**、**token 刷新**：都要故障注入或旧桌面，真机上没有构造。
 - **配对、replay、多设备、交互应答、上传、`/scope`、设置页**：不在本轮改动面上，没有重跑。
+
+**2026-12-31 宿主路径复核（已安装 0.8.0 · DSH 0.4.0-rc.2）**：
+
+- 已安装 `dsh-cherry-bridge@0.8.0`（`dist/index.mjs` 与仓库 HEAD 的构建哈希一致）；在 `/workspace/dsh` 新建会话经宿主工具路径复测，并核对会话里的原始 tool call/result（不是直连脚本）：`cherry_devices` → ISV-ZYX `connected`；`cherry_tasks` → 1 个 `paused`；`cherry_sessions {limit:5}` → 5 条，`truncated:true` 且带 `resumeCursor`（未继续翻页）；`cherry_sessions {taskId}` → 0 条（参数被接受）；`cherry_read {limit:2}` → 顶层 `userTurnCount:1`（会话 `1386ca84…`）；`cherry_agents {includeAvatars:true}` → 6 条，均无 `avatarImage`（全是 emoji 头像）；`cherry_send {wait:true}` → `status:"completed"`、`text:"pong"`、`executionId: 2e5eaeea…`（目标为上面的 `0.8.0 live smoke` 会话）。
+- 上表「本轮未覆盖」各项（真头像字节、`taskId` 正例、故障注入类路径，以及配对、replay、多设备、交互应答、上传、`/scope`、设置页）同样未在这条宿主路径上覆盖；这些仍是环回测试的覆盖范围。

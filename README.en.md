@@ -69,9 +69,11 @@ line is equivalent to:
 
 ### First pairing
 
-1. On the Cherry Studio desktop open **remote access → add device**: that
-   screen shows a **QR code**; the pairing information only appears on the page
-   the code leads to.
+1. On the Cherry Studio desktop open **Phone Remote** (the 2.2.10+ page name;
+   older versions: **Settings → Device Connections**) and click **Pair a phone**
+   to the right of **Paired devices** (2.2.7+; older versions call it **Pair a device**):
+   that screen shows a **QR code**; the pairing information only appears on the
+   page the code leads to.
 2. **Scan the QR code** (WeChat, any browser, …) and copy the pairing
    information the scanned page displays.
 3. In DSH call `cherry_pair` (the settings-page wizard works too) and paste it.
